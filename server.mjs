@@ -33,7 +33,7 @@ async function gemini({ system, messages, schema }) {
     Object.assign(generationConfig, { responseMimeType: "application/json", responseJsonSchema: json });
   }
   const body = JSON.stringify({ ...(system && { systemInstruction: { parts: [{ text: system }] } }), contents, generationConfig });
-  let data, lastErr;
+  let data, lastErr, offline = 0, tried = 0;
   const live = GEMINI_MODELS.filter((m) => !(cooldown.get(m) > Date.now()));
   for (const model of live.length ? live : GEMINI_MODELS) {
     try {
@@ -47,11 +47,17 @@ async function gemini({ system, messages, schema }) {
       if (![429, 500, 503, 504].includes(r.status)) throw lastErr;
     } catch (e) {
       if (e.status && ![429, 500, 503, 504].includes(e.status)) throw e;
+      // sin red: no es culpa del modelo, no se le pone en espera
+      if (e.name === "TypeError" && /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|ECONNRESET|UND_ERR_CONNECT/.test(`${e.cause?.code} ${e.cause?.message}`)) { offline++; tried++; lastErr = e; continue; }
       lastErr = e.name === "TimeoutError" ? Object.assign(new Error(`Gemini (${model}) no respondió a tiempo.`), { status: 504 }) : e;
     }
+    tried++;
     rest(model, lastErr.status);
     console.warn(lastErr.message, "→ siguiente modelo");
   }
+  // errores con código para que la app explique qué pasa y qué sigue funcionando
+  if (!data && offline === tried) throw Object.assign(new Error("Sin conexión a internet: esta parte necesita la IA."), { status: 503, code: "offline" });
+  if (!data && lastErr.status === 429) throw Object.assign(new Error("Se agotó por ahora la cuota gratuita de Gemini; se recupera sola."), { status: 429, code: "quota" });
   if (!data) throw lastErr;
   const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
   if (!text) throw Object.assign(new Error(`Gemini no devolvió texto (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "sin motivo"}).`), { status: 422 });
@@ -401,7 +407,8 @@ async function pronounce(body) {
     { inlineData: { mimeType: "audio/wav", data: audio } },
     { text: "Write down exactly the words you hear, as an American listener who does not know what the speaker meant. Do not guess or fix anything. Output only the words." },
   ] }] })).catch(() => "");
-  // 2) evaluación con el audio, la frase objetivo y esa transcripción
+  // 2) evaluación con el audio, la frase objetivo y esa transcripción. Sin red o sin cuota, la app
+  //    compara las palabras que entendió Whisper (local) con la frase
   return json({
     schema: Pronunciation,
     system: "Be strict: a native-like score (90+) needs native-like sounds, not just intelligible words. Any word the blind transcription got wrong was almost certainly mispronounced — mark it not ok and explain why. You are an expert American English pronunciation coach for Spanish speakers. Listen carefully to the audio itself (not just the words) and judge pronunciation against General American: vowel length and quality, consonants (th, v/b, z, sh, h, final consonants, -ed and -s endings), word stress, rhythm, linking and intonation. Typical Spanish-speaker errors: epenthetic 'e' before s+consonant, /iː/-/ɪ/ merger, /b/-/v/, /dʒ/-/j/, unreleased final consonants, syllable-timed rhythm. Be specific and fair; do not invent errors you cannot hear. Explanations in Spanish.",
@@ -409,7 +416,7 @@ async function pronounce(body) {
       { inlineData: { mimeType: "audio/wav", data: audio } },
       { text: `Target sentence the learner tried to say: "${String(body.target || "").slice(0, 300)}"\nBlind transcription by a listener who did not see the target: "${heard}"` },
     ] }],
-  });
+  }).catch((e) => { if (e.code && heard) return { fallback: e.code, heard }; throw e; });
 }
 
 // ---------- perfiles y progreso en SQLite (progress.db junto al .env del usuario) ----------
@@ -588,7 +595,7 @@ const server = http.createServer(async (req, res) => {
         ? "Falta la clave: pon GEMINI_API_KEY (o ANTHROPIC_API_KEY) en b2-coach/.env y reinicia."
         : err.message;
       console.error(url.pathname, status, err.message);
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: message }));
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: message, code: err.code }));
     }
     return;
   }

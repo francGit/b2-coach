@@ -135,6 +135,10 @@
   .extra-task { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:8px 0; padding:12px 14px; border:1px dashed var(--violet-soft); border-radius:14px; }
   .extra-task.t-done strong { text-decoration:line-through; }
   .reading { font-size:18px; line-height:1.7; max-width:68ch; } .reading p { margin:0 0 14px; }
+  .net { position:fixed; z-index:40; right:16px; bottom:16px; max-width:min(560px, calc(100vw - 32px)); display:flex; gap:12px; align-items:flex-start; padding:14px 16px; border-radius:14px; background:var(--yellow); color:#1a1233; box-shadow:var(--shadow); }
+  .net[hidden] { display:none; } .net p { margin:0; } .net button { flex:none; min-width:44px; }
+  .sum-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:12px; margin:12px 0 16px; }
+  .sum-tile { padding:14px 16px; border-radius:14px; background:var(--soft); } .sum-tile b { display:block; font-size:24px; } .sum-tile span { color:var(--muted); font-size:14px; }
   .tabs { display:flex; gap:4px; padding:4px; margin:0 0 16px; background:var(--card); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); overflow-x:auto; scrollbar-width:none; }
   .tabs button { flex:1 0 auto; font:inherit; font-weight:600; color:var(--muted); background:none; border:0; border-radius:10px; padding:10px 16px; min-height:44px; cursor:pointer; transition:background .2s, color .2s; }
   .tabs button:hover { color:var(--text); background:var(--soft); }
@@ -169,6 +173,7 @@
   <div class="side-stats" id="side-stats" aria-live="polite"></div>
 </aside>
 <main id="view" tabindex="-1"></main>
+<div id="net" class="net" role="status" aria-live="polite" hidden></div>
 </div>
 <div id="live" class="visually-hidden" aria-live="polite" style="position:absolute;left:-9999px"></div>
 <script type="module" src="app.js"></script>

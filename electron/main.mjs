@@ -66,6 +66,8 @@ app.whenReady().then(async () => {
   // ---------- recordatorio diario ----------
   // la configuración vive en el progreso (SQLite): reminder = { on, time: "HH:MM", atLogin }
   const { DAILY } = await import("../public/plan.js");
+  const { weekSummary, summaryText } = await import("../public/summary.js");
+  const weekly = new Map(); // perfil → domingo ya resumido
   const notified = new Map(); let loginItem; // perfil → día ya avisado
   const check = () => {
     const all = server.allStates();
@@ -74,7 +76,17 @@ app.whenReady().then(async () => {
     const now = new Date(), hhmm = now.toTimeString().slice(0, 5), local = now.toLocaleDateString("sv");
     for (const { id, name, state: S } of all) {
       const r = S.reminder;
-      if (!r?.on || !/^\d\d:\d\d$/.test(r.time || "") || hhmm < r.time || notified.get(id) === local) continue;
+      if (!r?.on || !/^\d\d:\d\d$/.test(r.time || "") || hhmm < r.time) continue;
+      // los domingos, a la misma hora, el resumen de la semana
+      if (now.getDay() === 0 && weekly.get(id) !== local && Notification.isSupported()) {
+        weekly.set(id, local);
+        const sum = weekSummary(S, now);
+        if (sum.practiced) {
+          const w = new Notification({ title: all.length > 1 ? `${name} · Tu semana en B2 Coach` : "Tu semana en B2 Coach", body: summaryText(sum) });
+          w.on("click", () => open("plan")); w.show();
+        }
+      }
+      if (notified.get(id) === local) continue;
       notified.set(id, local);
       // mismo cálculo de día que la app
       const day = Math.max(0, Math.floor((Date.parse(now.toISOString().slice(0, 10)) - Date.parse(S.start)) / 864e5));

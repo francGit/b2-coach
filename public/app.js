@@ -1,4 +1,5 @@
 import { WEEKS, DAILY, PLACEMENT_LISTEN, PLACEMENT_SPEAK, EXTRA } from "./plan.js";
+import { weekSummary, summaryText, summaryDelta } from "./summary.js";
 
 // ---------- estado ----------
 const KEY = "b2coach.v1";
@@ -140,16 +141,36 @@ const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const announce = (t) => { $("#live").textContent = t; };
 
-async function api(path, body) {
+// ---------- sin internet o sin cuota: aviso con lo que sí funciona ----------
+const NET = {
+  offline: "Sin conexión a internet.",
+  quota: "Se agotó por ahora la cuota gratuita de Gemini; se recupera sola (normalmente en minutos u horas).",
+};
+function showNet(code) {
+  const box = document.getElementById("net"); if (!box) return;
+  if (!code) { box.hidden = true; return; }
+  box.innerHTML = `<p><strong>${NET[code]}</strong> Siguen funcionando: Pronunciar (comparando tus palabras), Repaso, Tiempo libre y los ejercicios guardados de Escuchar${S.rw ? " y Leer" : ""}.
+    Hablar, las evaluaciones y los tests necesitan la IA.</p><button class="secondary" type="button" aria-label="Cerrar aviso">✕</button>`;
+  box.querySelector("button").onclick = () => (box.hidden = true);
+  box.hidden = false;
+}
+addEventListener("offline", () => showNet("offline"));
+addEventListener("online", () => showNet(null));
+async function api(path, body, { silent = false } = {}) {
+  if (!navigator.onLine && !["/api/tts", "/api/transcribe", "/api/ipa"].includes(path)) {
+    if (!silent) showNet("offline");
+    throw Object.assign(new Error(NET.offline), { code: "offline" });
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 200000);
   try {
     const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(data.error || `Error ${r.status}`), { code: data.code });
     return data;
   } catch (e) {
-    throw new Error(e.name === "AbortError" ? "La IA tardó más de 3 minutos. Inténtalo otra vez." : e.message);
+    if (e.code && !silent) showNet(e.code);
+    throw Object.assign(new Error(e.name === "AbortError" ? "La IA tardó más de 3 minutos. Inténtalo otra vez." : e.message), { code: e.code });
   } finally { clearTimeout(timer); }
 }
 
@@ -371,6 +392,32 @@ function addCard(front, back, note = "") {
 }
 const dueCards = () => S.deck.filter((c) => c.due <= today());
 
+// ---------- ejercicios guardados: se preparan con conexión y se usan cuando no hay IA ----------
+// S.stock = { listen: [{ week, x }], read: [{ week, x }] }, como mucho 4 de cada tipo
+function fromStock(kind, e, week) {
+  if (!["offline", "quota"].includes(e.code)) return null;
+  const list = S.stock?.[kind] || [], i = Math.max(list.findIndex((it) => it.week === week), list.length ? 0 : -1);
+  if (i < 0) return null;
+  const [it] = list.splice(i, 1); save();
+  return it.x;
+}
+// una petición por tipo al abrir la app, solo si faltan ejercicios de la semana actual
+async function refillStock() {
+  if (!navigator.onLine) return;
+  S.stock = { listen: [], read: [], ...(S.stock || {}) };
+  const add = async (kind, week, body) => {
+    if (S.stock[kind].filter((it) => it.week === week).length >= 2) return;
+    const x = await api(kind === "listen" ? "/api/listening" : "/api/reading", body, { silent: true });
+    S.stock[kind] = [...S.stock[kind], { week, x }].slice(-4); save();
+  };
+  try {
+    const w = WEEKS[currentWeek()];
+    await add("listen", currentWeek(), { topic: w.listen, grammar: w.grammar, level: w.level });
+    if (S.rw) { const r = WEEKS[rwWeek()]; await add("read", rwWeek(), { topic: r.listen, grammar: r.grammar, level: rwLevel() }); }
+  } catch {} // sin IA ahora: se intenta la próxima vez
+}
+setTimeout(refillStock, 20000);
+
 // ---------- vistas ----------
 const views = { plan, talk, listen, shadow, review, test, free, settings, exam, read, rwtest };
 function go(name) {
@@ -495,6 +542,8 @@ function todayHTML() {
       ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${VIEW[t.id]}">${t === next ? "Empezar" : "Ir"}</button>`}
     </li>`).join("")}</ol>
     ${rwTodayHTML(done)}
+    ${(() => { const sum = weekSummary(S); return [0, 1].includes(new Date().getDay()) && sum.practiced
+      ? `<p class="muted">Tu semana: ${esc(summaryText(sum))} <a href="#plan" data-go-sum>Ver resumen →</a></p>` : ""; })()}
     ${(() => { const a = adapt(); return a ? `<p class="adapt">${ICON.target} <span>Ajustado a tus resultados de los últimos 14 días: <strong>+5 min de ${a.weak.label}</strong> (media ${a.weak.avg}) y 5 min menos de ${a.strong.label} (${a.strong.avg}). Se puede desactivar en Ajustes.</span></p>` : ""; })()}
     ${currentWeek() >= 9 ? `<p class="muted">Recta final: haz el <a href="#exam" data-go-exam>Simulacro B2</a> una vez por semana para ver si ya llegas.</p>` : ""}
     ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy una tarea extra (la conversación es la que más cuenta) o recupera el fin de semana.</p>` : ""}
@@ -571,7 +620,7 @@ function plan(el) {
         </button>`).join("")}</div>
       <p class="muted" style="margin-top:12px">Pulsa una semana para ver su contenido y su registro diario.</p>
     </section>
-    <div ${panel("progress")}>${progressHTML()}</div>
+    <div ${panel("progress")}>${summaryHTML()}${progressHTML()}</div>
     <section class="card" ${panel("week")}>
       <h2>Semana ${selWeek + 1}: ${esc(w.theme)}</h2>
       <p><strong>Gramática:</strong> <span lang="en">${esc(w.grammar)}</span> · <strong>Nivel objetivo:</strong> ${w.level}</p>
@@ -590,6 +639,7 @@ function plan(el) {
     el.querySelectorAll("#today [data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
     el.querySelector("#today [data-go-free]")?.addEventListener("click", (e) => { e.preventDefault(); go("free"); });
     el.querySelector("#today [data-go-exam]")?.addEventListener("click", (e) => { e.preventDefault(); go("exam"); });
+    el.querySelector("#today [data-go-sum]")?.addEventListener("click", (e) => { e.preventDefault(); planTab = "progress"; plan(el); $("#tab-progress").focus(); });
     el.querySelectorAll("#today [data-min]").forEach((b) => b.onclick = () => { S.minutes = +b.dataset.min; save(); plan(el); $("#today [data-min='" + S.minutes + "']")?.focus(); });
   };
   wireToday();
@@ -787,6 +837,26 @@ const CH = { w: 640, h: 250, l: 34, r: 112, t: 12, b: 46 };
 const cx = (i) => CH.l + (i * (CH.w - CH.l - CH.r)) / 11;
 const cy = (v) => CH.t + ((100 - v) * (CH.h - CH.t - CH.b)) / 100;
 
+// ---------- resumen semanal: últimos 7 días frente a los 7 anteriores ----------
+function summaryHTML() {
+  const sum = weekSummary(S);
+  const change = (k) => (k.cur == null || k.prev == null ? `<span class="muted">—</span>`
+    : k.cur === k.prev ? `<span class="muted">= igual</span>`
+    : `<span class="${k.cur > k.prev ? "good" : "error"}">${k.cur > k.prev ? "▲" : "▼"}${summaryDelta(k).replace(/[()]/g, "")}</span>`);
+  const last = sum.exams.at(-1);
+  return `<section class="card" id="week-sum"><h2>Tu semana</h2>
+    <p class="muted">Últimos 7 días comparados con los 7 anteriores.</p>
+    <div class="sum-grid">
+      <div class="sum-tile"><b>${sum.full} de ${sum.days || 7}</b><span>días con la sesión completa</span></div>
+      <div class="sum-tile"><b>${sum.practiced}</b><span>días con algo de práctica</span></div>
+      ${last ? `<div class="sum-tile"><b>${last.total}</b><span>simulacro: ${esc(last.verdict)}</span></div>` : ""}
+    </div>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Habilidad</th><th scope="col">Esta semana</th><th scope="col">Anterior</th><th scope="col">Cambio</th></tr></thead><tbody>
+      ${sum.skills.map((k) => `<tr><th scope="row">${k.label}</th><td>${k.cur ?? "—"}${k.n ? ` <span class="muted">(${k.n})</span>` : ""}</td><td>${k.prev ?? "—"}</td><td>${change(k)}</td></tr>`).join("")}
+    </tbody></table></div>
+    ${sum.focus ? `<p class="adapt">${ICON.target} <span>Enfoque para los próximos días: <strong>${sum.focus.label}</strong>, porque ${esc(sum.focus.why)}.</span></p>` : ""}
+  </section>`;
+}
 function progressHTML() {
   const data = weekly(), cefr = cefrByWeek();
   if (!data.some((d) => d.pts.some((v) => v != null))) return `<section class="card"><h2>Tu progreso</h2>
@@ -1009,7 +1079,11 @@ function listen(el) {
   $("#gen").onclick = async () => {
     const st = $("#st"); st.className = "status muted"; st.textContent = "Preparando el ejercicio…"; $("#gen").disabled = true;
     try { renderEx(await api("/api/listening", { topic: w.listen, grammar: w.grammar, level: w.level })); st.textContent = ""; }
-    catch (e) { st.className = "status error"; st.textContent = e.message; }
+    catch (e) {
+      const x = fromStock("listen", e, selWeek);
+      if (x) { renderEx(x); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas un ejercicio que ya estaba preparado. El audio y el dictado funcionan igual."; }
+      else { st.className = "status error"; st.textContent = e.code ? `${e.message} No hay ejercicios guardados todavía: se preparan solos cuando hay conexión.` : e.message; }
+    }
     $("#gen").disabled = false;
   };
   $("#gen-real").onclick = async () => {
@@ -1120,7 +1194,12 @@ function shadow(el) {
     const i = b.dataset.r, out = el.querySelector(`[data-o="${i}"]`), target = pool[i];
     // con Gemini: se evalúa el audio real; sin él, solo el texto reconocido
     const capture = CFG.pronounce
-      ? async (_onInterim, onPhase) => api("/api/pronounce", { audio: await recordWav(onPhase), target })
+      ? async (_onInterim, onPhase) => {
+        const r = await api("/api/pronounce", { audio: await recordWav(onPhase), target });
+        if (!r.fallback) return r;
+        showNet(r.fallback);
+        return r.heard; // sin IA: se comparan las palabras que entendió Whisper en este Mac
+      }
       : listenOnce;
     const r = await micFlow(b, out, { stopHTML: "■ Terminar", capture, busyText: "Analizando tu pronunciación… puede tardar hasta un minuto" });
     if (r == null) return;
@@ -1301,7 +1380,11 @@ function read(el) {
     const st = $("#st"), b = $("#gen"); b.disabled = true;
     st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio…`;
     try { render(await api("/api/reading", { topic: w.listen, grammar: w.grammar, level: rwLevel() })); st.textContent = ""; }
-    catch (e) { st.className = "status error"; st.textContent = e.message; }
+    catch (e) {
+      const x = fromStock("read", e, rwWeek());
+      if (x) { render(x); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas una lectura ya preparada. La corrección de la escritura necesitará conexión."; }
+      else { st.className = "status error"; st.textContent = e.code ? `${e.message} No hay lecturas guardadas todavía: se preparan solas cuando hay conexión.` : e.message; }
+    }
     b.disabled = false;
   };
   function render(x) {
