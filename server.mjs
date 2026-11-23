@@ -229,7 +229,28 @@ const Reading = z.object({
     meaning_es: z.string(),
     example: z.string().describe("A new short spoken-style example sentence using it"),
   })).describe("6 items the learner will also need when speaking"),
+  writing_task: z.object({
+    prompt_es: z.string().describe("In Spanish: a short real-life writing task that answers or reacts to the text (reply email, comment, short opinion), saying who it is for"),
+    prompt_en: z.string().describe("The same task as it would appear in an English exam"),
+    words: z.string().describe("Target length, e.g. '80-120'"),
+  }),
 });
+const Writing = z.object({
+  cefr: z.enum(["A2", "B1", "B1+", "B2", "B2+", "C1"]),
+  score: z.number().describe("0-100: 60 = just B2 for this task"),
+  task_done: z.boolean().describe("Whether it answers the task with the target length and register"),
+  summary_es: z.string().describe("2 sentences in Spanish"),
+  corrections: z.array(z.object({ original: z.string(), corrected: z.string(), explanation_es: z.string() })).describe("Most important errors, max 6, quoting the learner's words exactly"),
+  improved: z.string().describe("The learner's text rewritten as natural B2 American English, keeping their ideas"),
+});
+async function writing(body) {
+  return json({
+    schema: Writing,
+    effort: "medium",
+    system: "You are an experienced CEFR writing examiner and English teacher for Spanish speakers. Grade like a B2 exam (content, organisation, language, register). Explanations in Spanish.",
+    messages: [{ role: "user", content: `Task: ${body.task}\nTarget length: ${body.words} words.\nUse of these expressions is a plus: ${(body.vocab || []).join(", ")}\n\nLEARNER TEXT:\n${String(body.text || "").slice(0, 4000)}` }],
+  });
+}
 async function reading(body) {
   return json({
     schema: Reading,
@@ -548,7 +569,7 @@ async function ipa({ text }) {
   return ipaCache.get(text);
 }
 
-const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/exam": exam, "/api/reading": reading, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
+const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/exam": exam, "/api/reading": reading, "/api/writing": writing, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {

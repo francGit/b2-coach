@@ -467,9 +467,9 @@ function todayHTML() {
       <span class="t-body"><strong>${t.label}</strong> · ${t.min} min<br><span class="muted">${WHY[t.id]}</span></span>
       ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${VIEW[t.id]}">${t === next ? "Empezar" : "Ir"}</button>`}
     </li>`).join("")}</ol>
-    ${(() => { const why = readingNeed(); if (!why) return ""; const done2 = !!done.read;
-      return `<div class="extra-task${done2 ? " t-done" : ""}"><span class="t-body"><strong>Lectura</strong> · 10 min · extra<br><span class="muted">${esc(why)}</span></span>
-        ${done2 ? `<span class="muted">Hecho</span>` : `<button class="secondary" data-go="read">Leer</button>`}</div>`; })()}
+    ${(() => { const why = readingNeed(); if (!why) return ""; const done2 = !!(done.read && done.write);
+      return `<div class="extra-task${done2 ? " t-done" : ""}"><span class="t-body"><strong>Lectura y escritura</strong> · 15 min · extra<br><span class="muted">${esc(why)}</span></span>
+        ${done2 ? `<span class="muted">Hecho</span>` : `<button class="secondary" data-go="read">${done.read ? "Escribir" : "Empezar"}</button>`}</div>`; })()}
     ${(() => { const a = adapt(); return a ? `<p class="adapt">${ICON.target} <span>Ajustado a tus resultados de los últimos 14 días: <strong>+5 min de ${a.weak.label}</strong> (media ${a.weak.avg}) y 5 min menos de ${a.strong.label} (${a.strong.avg}). Se puede desactivar en Ajustes.</span></p>` : ""; })()}
     ${currentWeek() >= 9 ? `<p class="muted">Recta final: haz el <a href="#exam" data-go-exam>Simulacro B2</a> una vez por semana para ver si ya llegas.</p>` : ""}
     ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy una tarea extra (la conversación es la que más cuenta) o recupera el fin de semana.</p>` : ""}
@@ -1243,15 +1243,17 @@ function test(el) {
 // ---------- lectura (extra): texto del nivel, preguntas, vocabulario a repaso ----------
 function read(el) {
   const w = WEEKS[selWeek], why = readingNeed(), log = S.readLog || [];
-  el.innerHTML = `<section class="card"><h2>Lectura · semana ${selWeek + 1}</h2>
+  const wlog = S.writeLog || [], mean = (l, k) => Math.round(l.reduce((a, e) => a + e[k], 0) / l.length);
+  el.innerHTML = `<section class="card"><h2>Lectura y escritura · semana ${selWeek + 1}</h2>
     <p class="muted">Un módulo extra, no sustituye a escuchar y hablar. ${why ? esc(why) : ""}</p>
-    <p class="muted">Lee una vez entero sin diccionario, responde, y luego repasa el vocabulario. Al final, escúchalo para unir cómo se escribe con cómo suena.</p>
-    <button class="primary" id="gen">Generar lectura</button><p class="status" id="st" role="status"></p>
-    ${log.length ? `<p class="muted">Lecturas hechas: ${log.length} · media ${Math.round(log.reduce((a, e) => a + e.pct, 0) / log.length)}%</p>` : ""}</section>
+    <ol class="clean exam-parts"><li><strong>Lee</strong> el texto entero sin diccionario y responde las preguntas.</li>
+      <li><strong>Escribe</strong> una respuesta corta al texto usando el vocabulario nuevo; la IA la corrige como en un examen B2.</li></ol>
+    <button class="primary" id="gen">Generar ejercicio</button><p class="status" id="st" role="status"></p>
+    ${log.length || wlog.length ? `<p class="muted">${log.length ? `Lecturas: ${log.length} · media ${mean(log, "pct")}%` : ""}${log.length && wlog.length ? " · " : ""}${wlog.length ? `Escritos: ${wlog.length} · media ${mean(wlog, "score")}/100` : ""}</p>` : ""}</section>
     <div id="ex"></div>`;
   $("#gen").onclick = async () => {
     const st = $("#st"), b = $("#gen"); b.disabled = true;
-    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando la lectura…`;
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio…`;
     try { render(await api("/api/reading", { topic: w.listen, grammar: w.grammar, level: myLevel() })); st.textContent = ""; }
     catch (e) { st.className = "status error"; st.textContent = e.message; }
     b.disabled = false;
@@ -1269,7 +1271,18 @@ function read(el) {
       <ul class="clean">${x.vocab.map((v, i) => `<li><strong lang="en">${esc(v.term)}</strong> — ${esc(v.meaning_es)}<br>
         <span class="muted" lang="en">${esc(v.example)}</span> <button class="secondary" data-say="${i}" aria-label="Escuchar el ejemplo">▶</button></li>`).join("")}</ul>
       <div class="row"><button class="secondary" id="addv">Añadir el vocabulario a Repaso</button><button class="secondary" id="hear">▶ Escuchar el texto</button></div>
-      <p class="status" id="vst" role="status"></p></section>`;
+      <p class="status" id="vst" role="status"></p></section>
+      <section class="card" id="write">
+        <h2>Escritura</h2>
+        <p>${esc(x.writing_task.prompt_es)}</p>
+        <p class="muted" lang="en">${esc(x.writing_task.prompt_en)}</p>
+        <p class="muted">Entre ${esc(x.writing_task.words)} palabras. Intenta usar al menos 2 expresiones de la lista. Sin traductor: aquí cuenta lo que tú sabes escribir.</p>
+        <label for="wtext" class="muted">Tu texto</label>
+        <textarea id="wtext" rows="9" lang="en" spellcheck="false"></textarea>
+        <p class="muted" id="wcount" aria-live="polite">0 palabras</p>
+        <button class="primary" id="wsend">Corregir mi texto</button>
+        <p class="status" id="wst" role="status"></p><div id="wfb"></div>
+      </section>`;
     $("#ex").querySelectorAll(".opt").forEach((b) => b.onclick = () => {
       const q = x.questions[b.dataset.q], group = $("#ex").querySelectorAll(`.opt[data-q="${b.dataset.q}"]`);
       if ([...group].some((g) => g.disabled)) return;
@@ -1289,6 +1302,29 @@ function read(el) {
       x.vocab.forEach((v) => addCard(v.meaning_es, v.term, "Vocabulario de lectura"));
       save(); $("#addv").disabled = true;
       $("#vst").className = "status good"; $("#vst").textContent = `${x.vocab.length} tarjetas añadidas a Repaso.`;
+    };
+    const words = () => ($("#wtext").value.trim().match(/\S+/g) || []).length;
+    $("#wtext").oninput = () => { $("#wcount").textContent = `${words()} palabras`; };
+    $("#wsend").onclick = async () => {
+      const st = $("#wst"), b = $("#wsend");
+      if (words() < 40) { st.className = "status error"; st.textContent = "Escribe un poco más (al menos 40 palabras) para poder corregirlo."; return $("#wtext").focus(); }
+      b.disabled = true; st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Corrigiendo tu texto…`;
+      try {
+        const r = await api("/api/writing", { task: x.writing_task.prompt_en, words: x.writing_task.words, vocab: x.vocab.map((v) => v.term), text: $("#wtext").value });
+        r.corrections.forEach((c) => addCard(c.original, c.corrected, c.explanation_es));
+        S.writeLog = [...(S.writeLog || []), { date: today(), week: selWeek + 1, score: Math.round(r.score), cefr: r.cefr }];
+        S.days[dayKey()] = { ...(S.days[dayKey()] || {}), write: true }; save();
+        st.textContent = "";
+        $("#wfb").innerHTML = `<div class="ring-row">${ring(r.score, "Escritura")}<div><p><span class="score">${esc(r.cefr)}</span> <span class="muted">nivel estimado</span></p>
+          <p>${esc(r.summary_es)}</p>${r.task_done ? "" : `<p class="status error">No cumple del todo la tarea (extensión, contenido o registro): revísalo.</p>`}</div></div>
+          ${r.corrections.length ? `<h3>Correcciones</h3><ul class="clean">${r.corrections.map((c) => `<li><s lang="en">${esc(c.original)}</s> → <strong lang="en">${esc(c.corrected)}</strong><br><span class="muted">${esc(c.explanation_es)}</span></li>`).join("")}</ul>
+          <p class="muted">Se añadieron ${r.corrections.length} tarjetas a Repaso.</p>` : ""}
+          <details><summary>Ver tu texto mejorado (B2)</summary><p lang="en" style="white-space:pre-line">${esc(r.improved)}</p>
+          <button class="secondary" id="whear">▶ Escucharlo</button></details>`;
+        $("#whear").onclick = () => speak(r.improved);
+        announce(`Escritura ${r.cefr}`);
+      } catch (e) { st.className = "status error"; st.textContent = e.message; }
+      b.disabled = false;
     };
     $("#ex").querySelector("h2").focus?.();
   }
