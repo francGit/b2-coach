@@ -124,6 +124,8 @@ function ring(score, label) {
 }
 // resumen fijo en la barra lateral: nivel actual y racha
 function sideStats() {
+  const nav = document.querySelector('nav button[data-view="read"]');
+  if (nav) nav.hidden = !readingNeed() && !(S.readLog || []).length;
   const box = document.getElementById("side-stats"); if (!box) return;
   const n = streak();
   box.innerHTML = `<div class="who"><span class="avatar" aria-hidden="true">${esc(ME.name[0].toUpperCase())}</span><div><b>${esc(ME.name)}</b>
@@ -370,7 +372,7 @@ function addCard(front, back, note = "") {
 const dueCards = () => S.deck.filter((c) => c.due <= today());
 
 // ---------- vistas ----------
-const views = { plan, talk, listen, shadow, review, test, free, settings, exam };
+const views = { plan, talk, listen, shadow, review, test, free, settings, exam, read };
 function go(name) {
   document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
   const NAV = { exam: "test" }; // el simulacro vive dentro de «Test y simulacro»
@@ -417,6 +419,20 @@ const SKILLS = [
   { id: "listen", label: "Escucha", avg: () => recentAvg(S.listenLog, (e) => e.pct) },
   { id: "shadow", label: "Pronunciación", avg: () => recentAvg(S.pronLog, (e) => e.score) },
 ];
+// lectura: módulo extra que aparece solo si tus resultados dicen que lo necesitas (o si lo activas en Ajustes)
+function readingNeed() {
+  const mode = S.readingMode || "auto";
+  if (mode === "off") return null;
+  if (mode === "on") return "Lo tienes activado en Ajustes.";
+  const ex = S.exams?.at(-1), from = Date.parse(today()) - 14 * 864e5;
+  if (ex?.vocabulary != null && ex.vocabulary < 3) return `En tu último simulacro sacaste ${ex.vocabulary}/5 en vocabulario: leer es la forma más rápida de ampliarlo.`;
+  if (ex?.grammar != null && ex.grammar < 3) return `En tu último simulacro sacaste ${ex.grammar}/5 en gramática: ver las estructuras escritas ayuda a fijarlas.`;
+  const L = S.listenLog.filter((e) => Date.parse(e.date) >= from);
+  const avg = L.length ? Math.round(L.reduce((a, e) => a + e.pct, 0) / L.length) : null;
+  if (L.length >= 3 && avg < 60) return `Tu escucha media es ${avg}%: leer textos del mismo nivel te da el vocabulario que luego reconoces al oído.`;
+  if (/A1|A2/.test(S.placement?.overall_cefr || "")) return `Tu test de nivel dio ${S.placement.overall_cefr}: leer te ayuda a construir la base de vocabulario y gramática.`;
+  return null;
+}
 function adapt() {
   if (S.adapt === false) return null;
   const have = SKILLS.map((k) => ({ ...k, avg: k.avg() })).filter((k) => k.avg != null).sort((a, b) => a.avg - b.avg);
@@ -451,6 +467,9 @@ function todayHTML() {
       <span class="t-body"><strong>${t.label}</strong> · ${t.min} min<br><span class="muted">${WHY[t.id]}</span></span>
       ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${VIEW[t.id]}">${t === next ? "Empezar" : "Ir"}</button>`}
     </li>`).join("")}</ol>
+    ${(() => { const why = readingNeed(); if (!why) return ""; const done2 = !!done.read;
+      return `<div class="extra-task${done2 ? " t-done" : ""}"><span class="t-body"><strong>Lectura</strong> · 10 min · extra<br><span class="muted">${esc(why)}</span></span>
+        ${done2 ? `<span class="muted">Hecho</span>` : `<button class="secondary" data-go="read">Leer</button>`}</div>`; })()}
     ${(() => { const a = adapt(); return a ? `<p class="adapt">${ICON.target} <span>Ajustado a tus resultados de los últimos 14 días: <strong>+5 min de ${a.weak.label}</strong> (media ${a.weak.avg}) y 5 min menos de ${a.strong.label} (${a.strong.avg}). Se puede desactivar en Ajustes.</span></p>` : ""; })()}
     ${currentWeek() >= 9 ? `<p class="muted">Recta final: haz el <a href="#exam" data-go-exam>Simulacro B2</a> una vez por semana para ver si ya llegas.</p>` : ""}
     ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy una tarea extra (la conversación es la que más cuenta) o recupera el fin de semana.</p>` : ""}
@@ -608,6 +627,9 @@ function settings(el) {
       <button class="secondary" id="test">Probar voz</button>
       <p style="margin-top:16px"><label class="row"><input type="checkbox" id="adapt" ${S.adapt === false ? "" : "checked"}>
         Ajustar los minutos del día a mis resultados (más tiempo a la habilidad más floja)</label></p>
+      <p><label for="rmode">Módulo de lectura (extra)</label>
+        <select id="rmode">${[["auto", "Automático: aparece si mis resultados lo piden"], ["on", "Siempre visible"], ["off", "Desactivado"]].map(([v, t]) =>
+          `<option value="${v}" ${(S.readingMode || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></p>
     </section>
     ${reminderHTML()}
     <section class="card">
@@ -662,6 +684,7 @@ function settings(el) {
   $("#start").onchange = (e) => { S.start = e.target.value || today(); save(); selWeek = currentWeek(); };
   $("#voice").onchange = (e) => { S.voice = e.target.value; save(); };
   $("#adapt").onchange = (e) => { S.adapt = e.target.checked; save(); };
+  $("#rmode").onchange = (e) => { S.readingMode = e.target.value; save(); sideStats(); };
   $("#test").onclick = () => speak("Hi! Let's get you to B2 in twelve weeks.");
   const remSave = (msg) => {
     S.reminder = { on: $("#rem-on").checked, time: $("#rem-time").value || "19:00", atLogin: $("#rem-on").checked && $("#rem-login").checked };
@@ -1037,7 +1060,7 @@ function listen(el) {
 
 function shadow(el) {
   const w = WEEKS[selWeek];
-  const pool = [...w.shadow, ...S.deck.filter((c) => !["Vocabulario de escucha", "Pronunciación"].includes(c.note)).slice(-5).map((c) => c.back.replace(/^🎧 /, ""))];
+  const pool = [...w.shadow, ...S.deck.filter((c) => !["Vocabulario de escucha", "Vocabulario de lectura", "Pronunciación"].includes(c.note)).slice(-5).map((c) => c.back.replace(/^🎧 /, ""))];
   let attempts = 0;
   el.innerHTML = `
     <section class="card">
@@ -1217,6 +1240,60 @@ function test(el) {
   render();
 }
 
+// ---------- lectura (extra): texto del nivel, preguntas, vocabulario a repaso ----------
+function read(el) {
+  const w = WEEKS[selWeek], why = readingNeed(), log = S.readLog || [];
+  el.innerHTML = `<section class="card"><h2>Lectura · semana ${selWeek + 1}</h2>
+    <p class="muted">Un módulo extra, no sustituye a escuchar y hablar. ${why ? esc(why) : ""}</p>
+    <p class="muted">Lee una vez entero sin diccionario, responde, y luego repasa el vocabulario. Al final, escúchalo para unir cómo se escribe con cómo suena.</p>
+    <button class="primary" id="gen">Generar lectura</button><p class="status" id="st" role="status"></p>
+    ${log.length ? `<p class="muted">Lecturas hechas: ${log.length} · media ${Math.round(log.reduce((a, e) => a + e.pct, 0) / log.length)}%</p>` : ""}</section>
+    <div id="ex"></div>`;
+  $("#gen").onclick = async () => {
+    const st = $("#st"), b = $("#gen"); b.disabled = true;
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando la lectura…`;
+    try { render(await api("/api/reading", { topic: w.listen, grammar: w.grammar, level: myLevel() })); st.textContent = ""; }
+    catch (e) { st.className = "status error"; st.textContent = e.message; }
+    b.disabled = false;
+  };
+  function render(x) {
+    let correct = 0, answered = 0;
+    $("#ex").innerHTML = `<section class="card">
+      <h2 lang="en">${esc(x.title)}</h2><p class="muted">${esc(x.genre)}</p>
+      <div class="reading" lang="en">${x.text.split(/\n\s*\n/).map((p) => `<p>${esc(p.trim())}</p>`).join("")}</div>
+      <h3>Preguntas</h3>
+      ${x.questions.map((q, k) => `<fieldset class="card"><legend lang="en">${k + 1}. ${esc(q.question)}</legend>
+        ${q.options.map((o, j) => `<button class="secondary opt" data-q="${k}" data-o="${j}" lang="en">${esc(o)}</button>`).join("")}</fieldset>`).join("")}
+      <p class="status" id="qscore" role="status"></p>
+      <h3>Vocabulario para usar al hablar</h3>
+      <ul class="clean">${x.vocab.map((v, i) => `<li><strong lang="en">${esc(v.term)}</strong> — ${esc(v.meaning_es)}<br>
+        <span class="muted" lang="en">${esc(v.example)}</span> <button class="secondary" data-say="${i}" aria-label="Escuchar el ejemplo">▶</button></li>`).join("")}</ul>
+      <div class="row"><button class="secondary" id="addv">Añadir el vocabulario a Repaso</button><button class="secondary" id="hear">▶ Escuchar el texto</button></div>
+      <p class="status" id="vst" role="status"></p></section>`;
+    $("#ex").querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+      const q = x.questions[b.dataset.q], group = $("#ex").querySelectorAll(`.opt[data-q="${b.dataset.q}"]`);
+      if ([...group].some((g) => g.disabled)) return;
+      group.forEach((g) => { g.disabled = true; if (+g.dataset.o === q.answer_index) g.classList.add("correct"); });
+      answered++;
+      if (+b.dataset.o === q.answer_index) correct++; else b.classList.add("wrong");
+      $("#qscore").textContent = `${correct} de ${answered} correctas`;
+      if (answered === x.questions.length) {
+        S.readLog = [...(S.readLog || []), { date: today(), week: selWeek + 1, pct: Math.round((100 * correct) / answered) }];
+        S.days[dayKey()] = { ...(S.days[dayKey()] || {}), read: true }; save(); sideStats();
+      }
+    });
+    $("#ex").querySelectorAll("[data-say]").forEach((b) => b.onclick = () => speak(x.vocab[b.dataset.say].example));
+    $("#hear").onclick = () => speak(x.text);
+    $("#addv").onclick = () => {
+      // la tarjeta pide decirlo en inglés a partir del significado: vocabulario activo, para hablar
+      x.vocab.forEach((v) => addCard(v.meaning_es, v.term, "Vocabulario de lectura"));
+      save(); $("#addv").disabled = true;
+      $("#vst").className = "status good"; $("#vst").textContent = `${x.vocab.length} tarjetas añadidas a Repaso.`;
+    };
+    $("#ex").querySelector("h2").focus?.();
+  }
+}
+
 // ---------- simulacro B2: escucha (2 partes, 2 escuchas) + habla (4 tareas) → nota y veredicto ----------
 const verdict = (l, s, t) => (l < 50 || s < 50 ? (t >= 45 ? "Cerca de B2" : "Aún por debajo de B2")
   : t >= 75 ? "B2 con margen" : t >= 60 ? "B2 alcanzado" : t >= 45 ? "Cerca de B2" : "Aún por debajo de B2");
@@ -1298,7 +1375,7 @@ function exam(el) {
       const L = Math.round((100 * correct) / total);
       api("/api/exam/grade", { answers: speakRes }).then((g) => {
         const Sp = Math.max(0, Math.min(100, Math.round(g.speaking_score))), T = Math.round((L + Sp) / 2), v = verdict(L, Sp, T);
-        S.exams = [...(S.exams || []), { date: today(), week: currentWeek() + 1, listen: L, speak: Sp, total: T, verdict: v, cefr: g.speaking_cefr }];
+        S.exams = [...(S.exams || []), { date: today(), week: currentWeek() + 1, listen: L, speak: Sp, total: T, verdict: v, cefr: g.speaking_cefr, grammar: g.grammar, vocabulary: g.vocabulary }];
         save();
         const crit = [["Gramática", g.grammar], ["Vocabulario", g.vocabulary], ["Organización del discurso", g.discourse], ["Fluidez", g.fluency]];
         el.innerHTML = `<section class="card"><h2>${esc(v)}</h2>

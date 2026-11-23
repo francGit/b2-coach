@@ -218,6 +218,26 @@ async function examGrade(body) {
   });
 }
 
+// ---------- lectura (módulo extra): texto escrito americano del nivel, preguntas y vocabulario ----------
+const Reading = z.object({
+  title: z.string(),
+  genre: z.string().describe("In Spanish: artículo, blog, email, reseña, noticia…"),
+  text: z.string().describe("Authentic-style written American English, 280-350 words, in 3-5 paragraphs separated by blank lines"),
+  questions: z.array(Question).describe("4 questions, 3 options each: main idea, detail, inference and the writer's opinion or purpose"),
+  vocab: z.array(z.object({
+    term: z.string().describe("A useful word, collocation or phrasal verb exactly as it appears in the text"),
+    meaning_es: z.string(),
+    example: z.string().describe("A new short spoken-style example sentence using it"),
+  })).describe("6 items the learner will also need when speaking"),
+});
+async function reading(body) {
+  return json({
+    schema: Reading,
+    effort: "low",
+    messages: [{ role: "user", content: `Write a reading exercise for a Spanish-speaking learner at ${body.level || "B1"} moving towards B2 in American English. Topic: ${body.topic}. Grammar to include naturally: ${body.grammar || "any"}. Use vocabulary they can reuse in everyday conversation, and pitch the text slightly above their level.` }],
+  });
+}
+
 async function listening(body) {
   const out = await json({
     schema: Listening,
@@ -528,7 +548,7 @@ async function ipa({ text }) {
   return ipaCache.get(text);
 }
 
-const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/exam": exam, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
+const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/exam": exam, "/api/reading": reading, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {
