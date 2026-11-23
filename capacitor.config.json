@@ -1,0 +1,6 @@
+{
+  "appId": "com.b2coach.app",
+  "appName": "B2 Coach",
+  "webDir": "public",
+  "android": { "allowMixedContent": false }
+}

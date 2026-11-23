@@ -4,3 +4,4 @@ dist/
 progress.db*
 tts-cache/
 models/
+public/mobile.js

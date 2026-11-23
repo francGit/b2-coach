@@ -31,7 +31,7 @@ function profileGate() {
         <h3>${first ? "Crea tu perfil para empezar" : "Nuevo perfil"}</h3>
         <label>Nombre <input type="text" id="n-name" maxlength="30" autocomplete="off" required></label>
         <label>PIN (opcional, 4 a 8 números) <input type="password" id="n-pin" inputmode="numeric" pattern="\\d{4,8}" maxlength="8" autocomplete="new-password"></label>
-        <p class="muted">Con PIN, nadie más puede abrir tu plan desde este Mac.</p>
+        <p class="muted">Con PIN, nadie más puede abrir tu plan desde este ${window.B2_MOBILE ? "teléfono" : "Mac"}.</p>
         <button class="primary" type="submit">Crear y entrar</button>
       </form>`;
     const render = (P, msg = "") => {
@@ -89,6 +89,12 @@ const save = () => {
   saveTimer = setTimeout(() => post("/api/state/save", { state: S }).catch((e) => console.warn("No se guardó el progreso:", e.message)), 300);
 };
 let replacing = false; // al reemplazar el progreso, la página vieja no debe volver a guardar el suyo al recargar
+// al volver a la ventana: si en la nube hay un progreso más nuevo (del móvil), se recarga con él
+addEventListener("visibilitychange", async () => {
+  if (document.hidden || !S.cloud?.dir && !window.B2_MOBILE) return;
+  const { changed } = await post("/api/cloud/pull", {}).catch(() => ({}));
+  if (changed) { replacing = true; location.reload(); }
+});
 addEventListener("beforeunload", () => !replacing && navigator.sendBeacon?.("/api/state/save", new Blob([JSON.stringify({ state: S })], { type: "application/json" })));
 save();
 // reemplaza todo el progreso (importar o restaurar una copia) y recarga la app
@@ -179,7 +185,7 @@ function voices() { return speechSynthesis.getVoices().filter((v) => v.lang.star
 const VOICE_INFO = { af_heart: "Heart · mujer, cálida", am_michael: "Michael · hombre, natural", af_bella: "Bella · mujer, expresiva", am_puck: "Puck · hombre, animado" };
 let player = new Audio();
 const audioCache = new Map();
-function stopAudio() { player.pause(); speechSynthesis.cancel(); }
+function stopAudio() { player.pause(); speechSynthesis.cancel(); window.B2_MOBILE?.stop(); }
 
 // pide (una sola vez) el audio de un texto; sirve también para precargar
 function audioUrl(text, voices) {
@@ -210,6 +216,7 @@ function toast(msg) {
 
 async function speak(text, rate = S.rate, voices) {
   stopAudio();
+  if (window.B2_MOBILE) return window.B2_MOBILE.speak(text, rate); // Android: su voz en inglés de EE. UU.
   await cfgReady;
   if (CFG.tts) {
     try {
@@ -726,16 +733,28 @@ function settings(el) {
         Tu progreso actual queda guardado en las copias como «antes de reemplazar», por si te arrepientes.</p>
       <button class="secondary" id="reset">Reiniciar mi plan…</button>
     </section>
+    ${window.B2_MOBILE ? `<section class="card">
+      <h2>Clave de Gemini</h2>
+      <p class="muted">La app del móvil habla directamente con Gemini con tu clave (la misma que usas en el Mac, en aistudio.google.com). Se guarda solo en este teléfono.</p>
+      <p>Estado: <strong>${window.B2_MOBILE.hasKey() ? "clave guardada" : "sin clave: Hablar, Escuchar, tests y correcciones no funcionarán"}</strong></p>
+      <label for="gkey">Nueva clave</label><input type="password" id="gkey" autocomplete="off" spellcheck="false">
+      <div class="row"><button class="primary" id="gkey-save">Probar y guardar</button></div>
+      <p class="status" id="gkey-st" role="status"></p>
+    </section>` : ""}
     <section class="card">
       <h2>Copia en la nube</h2>
-      <p class="muted">Elige una carpeta que se sincronice: la de <strong>Google Drive para escritorio</strong> (en Finder aparece como «Google Drive»), iCloud Drive o Dropbox.
+      ${window.B2_MOBILE ? "" : `<p class="muted">Elige una carpeta que se sincronice: la de <strong>Google Drive para escritorio</strong> (en Finder aparece como «Google Drive»), iCloud Drive o Dropbox.
         B2 Coach solo escribe dentro de <strong>«B2 Coach/${esc(ME.name)}»</strong> en esa carpeta: tu progreso actual (progreso.json) y una copia por día de los últimos 30.
-        Quién más puede verla lo decides tú al compartir esa carpeta en Drive; si no la compartes, solo la ves tú.</p>
+        Quién más puede verla lo decides tú al compartir esa carpeta en Drive; si no la compartes, solo la ves tú.</p>`}
       ${window.b2 ? `<p>Carpeta: <strong id="cl-dir">${S.cloud?.dir ? esc(S.cloud.dir) : "ninguna"}</strong></p>
       <div class="row"><button class="secondary" id="cl-pick">${S.cloud?.dir ? "Cambiar carpeta…" : "Elegir carpeta…"}</button>
         ${S.cloud?.dir ? `<button class="secondary" id="cl-now">Copiar ahora</button><button class="secondary" id="cl-off">Dejar de copiar</button>` : ""}</div>
       <p class="status" id="cl-st" role="status"></p>
       <p class="muted">Para recuperar el progreso en otro Mac: instala B2 Coach, crea tu perfil y usa «Importar progreso…» con el archivo progreso.json de esa carpeta.</p>`
+      : window.B2_MOBILE ? `<p>Comparte tu progreso con el Mac: en el Mac elige la carpeta de Google Drive aquí mismo; luego, en el móvil, pulsa «Vincular» y elige el archivo <strong>B2 Coach/${esc(ME.name)}/progreso.json</strong> en Drive. La app solo tendrá permiso sobre ese archivo.</p>
+      <p class="muted">Gana el progreso guardado más tarde; el otro queda en Copias de seguridad.</p>
+      <div class="row"><button class="secondary" id="dr-link">Vincular progreso.json de Drive…</button><button class="secondary" id="dr-now" hidden>Sincronizar ahora</button><button class="secondary" id="dr-off" hidden>Desvincular</button></div>
+      <p class="status" id="cl-st" role="status"></p>`
       : `<p class="muted">Disponible en la app de escritorio.</p>`}
     </section>`;
   $("#p-out").onclick = logout;
@@ -789,6 +808,29 @@ function settings(el) {
     clShow((await post("/api/backups", {})).cloud);
   });
   $("#cl-now")?.addEventListener("click", clNow);
+  if (window.B2_MOBILE) {
+    const M = window.B2_MOBILE, kSt = $("#gkey-st");
+    $("#gkey-save").onclick = async () => {
+      kSt.className = "status muted"; kSt.innerHTML = `<span class="spinner" aria-hidden="true"></span>Probando la clave…`;
+      try { await M.setKey($("#gkey").value); CFG = await (await fetch("/api/config")).json(); settings(el); toast("Clave guardada."); }
+      catch (e) { kSt.className = "status error"; kSt.textContent = `La clave no funciona: ${e.message}`; }
+    };
+    M.linked().then((on) => { $("#dr-now").hidden = $("#dr-off").hidden = !on; if (on) $("#dr-link").textContent = "Cambiar archivo…"; });
+    $("#dr-link").onclick = async () => {
+      try {
+        clearTimeout(saveTimer); await post("/api/state/save", { state: S });
+        const r = await M.linkDrive();
+        if (r.changed) { replacing = true; return location.reload(); } // había un progreso más nuevo en Drive
+        settings(el); toast(`Vinculado: ${r.name}`);
+      } catch (e) { clSt.className = "status error"; clSt.textContent = /cancel/i.test(e.message) ? "" : e.message; }
+    };
+    $("#dr-now").onclick = async () => {
+      const { changed } = await post("/api/cloud/pull", {});
+      if (changed) { replacing = true; return location.reload(); }
+      clNow();
+    };
+    $("#dr-off").onclick = async () => { await M.unlinkDrive(); settings(el); };
+  }
   $("#cl-off")?.addEventListener("click", () => { delete S.cloud; save(); settings(el); });
   post("/api/backups", {}).then(({ backups, cloud }) => {
     clShow(cloud);

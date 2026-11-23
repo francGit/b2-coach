@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">B2 Coach</string>
+    <string name="title_activity_main">B2 Coach</string>
+    <string name="package_name">com.b2coach.app</string>
+    <string name="custom_url_scheme">com.b2coach.app</string>
+</resources>
