@@ -497,8 +497,8 @@ function rwWeekSessions() {
   const from = Date.parse(S.rw.start) + Math.floor(rwDays() / 7) * 7 * 864e5;
   return (S.writeLog || []).filter((e) => e.rw && Date.parse(e.date) >= from).length;
 }
-// el módulo se ve si tienes el plan, si tus resultados lo recomiendan o si lo activas; «off» lo oculta
-const rwVisible = () => (S.readingMode || "auto") !== "off" && !!(S.rw || readingNeed() || (S.readLog || []).length);
+// el módulo (con su propio test y plan) siempre está en el menú, salvo que lo desactives en Ajustes
+const rwVisible = () => (S.readingMode || "auto") !== "off";
 // recomendación de hacer el test de lectura y escritura (solo si aún no tienes ese plan)
 function readingNeed() {
   const mode = S.readingMode || "auto";
@@ -723,7 +723,7 @@ function settings(el) {
       <p style="margin-top:16px"><label class="row"><input type="checkbox" id="adapt" ${S.adapt === false ? "" : "checked"}>
         Ajustar los minutos del día a mis resultados (más tiempo a la habilidad más floja)</label></p>
       <p><label for="rmode">Lectura y escritura (plan aparte)</label>
-        <select id="rmode">${[["auto", "Automático: aparece si tengo ese plan o mis resultados lo piden"], ["on", "Siempre visible"], ["off", "Desactivado"]].map(([v, t]) =>
+        <select id="rmode">${[["auto", "Visible; «Hoy» me lo recomienda si mis resultados lo piden"], ["on", "Visible y siempre recomendado en «Hoy»"], ["off", "Desactivado"]].map(([v, t]) =>
           `<option value="${v}" ${(S.readingMode || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></p>
     </section>
     ${reminderHTML()}
