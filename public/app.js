@@ -61,7 +61,7 @@ function profileGate() {
       });
       box.querySelector("#new").addEventListener("submit", (e) => {
         e.preventDefault();
-        post("/api/profiles/create", { name: box.querySelector("#n-name").value, pin: box.querySelector("#n-pin").value }).then(done, err);
+        post("/api/profiles/create", { name: box.querySelector("#n-name").value, pin: box.querySelector("#n-pin").value }).then((P) => done({ ...P, created: true }), err);
       });
       (box.querySelector(".who-btn") || box.querySelector("#n-name")).focus();
     };
@@ -87,10 +87,12 @@ const save = () => {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => post("/api/state/save", { state: S }).catch((e) => console.warn("No se guardó el progreso:", e.message)), 300);
 };
-addEventListener("beforeunload", () => navigator.sendBeacon?.("/api/state/save", new Blob([JSON.stringify({ state: S })], { type: "application/json" })));
+let replacing = false; // al reemplazar el progreso, la página vieja no debe volver a guardar el suyo al recargar
+addEventListener("beforeunload", () => !replacing && navigator.sendBeacon?.("/api/state/save", new Blob([JSON.stringify({ state: S })], { type: "application/json" })));
 save();
 // reemplaza todo el progreso (importar o restaurar una copia) y recarga la app
 async function replaceState(next) {
+  replacing = true; clearTimeout(saveTimer);
   await post("/api/state/save", { state: Object.assign(DEFAULTS(), next), keepPrevious: true });
   try { localStorage.setItem(LOCAL, JSON.stringify(Object.assign(DEFAULTS(), next))); } catch {}
   location.reload();
@@ -368,10 +370,11 @@ function addCard(front, back, note = "") {
 const dueCards = () => S.deck.filter((c) => c.due <= today());
 
 // ---------- vistas ----------
-const views = { plan, talk, listen, shadow, review, test, free, settings };
+const views = { plan, talk, listen, shadow, review, test, free, settings, exam };
 function go(name) {
   document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
-  document.querySelector(`nav button[data-view="${name}"]`).setAttribute("aria-current", "page");
+  const NAV = { exam: "test" }; // el simulacro vive dentro de «Test y simulacro»
+  document.querySelector(`nav button[data-view="${NAV[name] || name}"]`).setAttribute("aria-current", "page");
   stopAudio(); listenOnce.cancel?.(); // no dejar el micrófono abierto al cambiar de sección
   views[name]($("#view"));
   sideStats();
@@ -404,7 +407,28 @@ const VIEW = { shadow: "shadow", listen: "listen", talk: "talk", review: "review
 // recomendado según el test de nivel: cuanto más lejos de B2, más tiempo
 const recommended = () => ({ A1: 60, A2: 60, B1: 45 }[S.placement?.overall_cefr?.replace("+", "")] || 45);
 const dailyMin = () => (PLANS[S.minutes] ? S.minutes : recommended());
-const daily = () => DAILY.map((t) => ({ ...t, min: PLANS[dailyMin()][t.id] }));
+// plan que se ajusta solo: con 14 días de resultados, 5 min pasan de tu habilidad más fuerte a la más floja
+const recentAvg = (log, val) => {
+  const from = Date.parse(today()) - 14 * 864e5, v = log.filter((e) => Date.parse(e.date) >= from).map(val);
+  return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null;
+};
+const SKILLS = [
+  { id: "talk", label: "Conversación", avg: () => recentAvg(S.sessions, (e) => e.score) },
+  { id: "listen", label: "Escucha", avg: () => recentAvg(S.listenLog, (e) => e.pct) },
+  { id: "shadow", label: "Pronunciación", avg: () => recentAvg(S.pronLog, (e) => e.score) },
+];
+function adapt() {
+  if (S.adapt === false) return null;
+  const have = SKILLS.map((k) => ({ ...k, avg: k.avg() })).filter((k) => k.avg != null).sort((a, b) => a.avg - b.avg);
+  const weak = have[0], strong = have.at(-1);
+  // hace falta comparar al menos dos habilidades y una diferencia clara (10 puntos)
+  if (have.length < 2 || strong.avg - weak.avg < 10 || PLANS[dailyMin()][strong.id] - 5 < 5) return null;
+  return { weak, strong };
+}
+const daily = () => {
+  const a = adapt();
+  return DAILY.map((t) => ({ ...t, min: PLANS[dailyMin()][t.id] + (a ? (t.id === a.weak.id ? 5 : t.id === a.strong.id ? -5 : 0) : 0) }));
+};
 const dayDone = (k) => DAILY.every((t) => S.days[k]?.[t.id]);
 function streak() {
   let n = 0, d = dayIndex();
@@ -427,6 +451,8 @@ function todayHTML() {
       <span class="t-body"><strong>${t.label}</strong> · ${t.min} min<br><span class="muted">${WHY[t.id]}</span></span>
       ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${VIEW[t.id]}">${t === next ? "Empezar" : "Ir"}</button>`}
     </li>`).join("")}</ol>
+    ${(() => { const a = adapt(); return a ? `<p class="adapt">${ICON.target} <span>Ajustado a tus resultados de los últimos 14 días: <strong>+5 min de ${a.weak.label}</strong> (media ${a.weak.avg}) y 5 min menos de ${a.strong.label} (${a.strong.avg}). Se puede desactivar en Ajustes.</span></p>` : ""; })()}
+    ${currentWeek() >= 9 ? `<p class="muted">Recta final: haz el <a href="#exam" data-go-exam>Simulacro B2</a> una vez por semana para ver si ya llegas.</p>` : ""}
     ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy una tarea extra (la conversación es la que más cuenta) o recupera el fin de semana.</p>` : ""}
     <p class="muted">¿Te sobra tiempo? <a href="#free" data-go-free>Ideas de series y podcasts para tu nivel →</a></p>
     <p class="muted" style="margin-top:8px">Cada tarea se marca sola al terminarla. Tiempo diario:
@@ -519,6 +545,7 @@ function plan(el) {
   const wireToday = () => {
     el.querySelectorAll("#today [data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
     el.querySelector("#today [data-go-free]")?.addEventListener("click", (e) => { e.preventDefault(); go("free"); });
+    el.querySelector("#today [data-go-exam]")?.addEventListener("click", (e) => { e.preventDefault(); go("exam"); });
     el.querySelectorAll("#today [data-min]").forEach((b) => b.onclick = () => { S.minutes = +b.dataset.min; save(); plan(el); $("#today [data-min='" + S.minutes + "']")?.focus(); });
   };
   wireToday();
@@ -579,6 +606,8 @@ function settings(el) {
         ? CFG.voices.map((v) => `<option value="${v}" ${v === S.voice ? "selected" : ""}>${VOICE_INFO[v] || v} (americana)</option>`).join("")
         : `<option value="">Automática</option>${voices().map((v) => `<option ${v.name === S.voice ? "selected" : ""}>${esc(v.name)}</option>`).join("")}`}</select></label></p>
       <button class="secondary" id="test">Probar voz</button>
+      <p style="margin-top:16px"><label class="row"><input type="checkbox" id="adapt" ${S.adapt === false ? "" : "checked"}>
+        Ajustar los minutos del día a mis resultados (más tiempo a la habilidad más floja)</label></p>
     </section>
     ${reminderHTML()}
     <section class="card">
@@ -593,8 +622,32 @@ function settings(el) {
       <div class="row"><select id="bk" style="flex:1;min-width:200px"><option value="">Cargando…</option></select>
         <button class="secondary" id="restore">Restaurar</button></div>
       <p class="status" id="bk-st" role="status"></p>
+    </section>
+    <section class="card danger">
+      <h2>Reiniciar mi plan</h2>
+      <p class="muted">Empieza de cero: se borran tu progreso, tarjetas, evaluaciones y nivel, y vuelves a hacer el test de nivel. Se mantienen tu perfil, voz, recordatorio y copia en la nube.
+        Tu progreso actual queda guardado en las copias como «antes de reemplazar», por si te arrepientes.</p>
+      <button class="secondary" id="reset">Reiniciar mi plan…</button>
+    </section>
+    <section class="card">
+      <h2>Copia en la nube</h2>
+      <p class="muted">Elige una carpeta que se sincronice: la de <strong>Google Drive para escritorio</strong> (en Finder aparece como «Google Drive»), iCloud Drive o Dropbox.
+        B2 Coach solo escribe dentro de <strong>«B2 Coach/${esc(ME.name)}»</strong> en esa carpeta: tu progreso actual (progreso.json) y una copia por día de los últimos 30.
+        Quién más puede verla lo decides tú al compartir esa carpeta en Drive; si no la compartes, solo la ves tú.</p>
+      ${window.b2 ? `<p>Carpeta: <strong id="cl-dir">${S.cloud?.dir ? esc(S.cloud.dir) : "ninguna"}</strong></p>
+      <div class="row"><button class="secondary" id="cl-pick">${S.cloud?.dir ? "Cambiar carpeta…" : "Elegir carpeta…"}</button>
+        ${S.cloud?.dir ? `<button class="secondary" id="cl-now">Copiar ahora</button><button class="secondary" id="cl-off">Dejar de copiar</button>` : ""}</div>
+      <p class="status" id="cl-st" role="status"></p>
+      <p class="muted">Para recuperar el progreso en otro Mac: instala B2 Coach, crea tu perfil y usa «Importar progreso…» con el archivo progreso.json de esa carpeta.</p>`
+      : `<p class="muted">Disponible en la app de escritorio.</p>`}
     </section>`;
   $("#p-out").onclick = logout;
+  $("#reset").onclick = async () => {
+    if (!confirm(`¿Reiniciar el plan de ${ME.name}? Empezarás hoy desde el test de nivel. Tu progreso actual queda en «Volver a una copia automática» como «antes de reemplazar».`)) return;
+    const keep = Object.fromEntries(["voice", "rate", "minutes", "reminder", "cloud", "adapt"].filter((k) => k in S).map((k) => [k, S[k]]));
+    history.replaceState(null, "", "#test"); // tras recargar, directo al test
+    await replaceState({ ...DEFAULTS(), ...keep });
+  };
   $("#prof").onsubmit = async (e) => {
     e.preventDefault();
     const st = $("#p-st"), pin = $("#p-pin").value, body = { name: $("#p-name").value };
@@ -608,6 +661,7 @@ function settings(el) {
   };
   $("#start").onchange = (e) => { S.start = e.target.value || today(); save(); selWeek = currentWeek(); };
   $("#voice").onchange = (e) => { S.voice = e.target.value; save(); };
+  $("#adapt").onchange = (e) => { S.adapt = e.target.checked; save(); };
   $("#test").onclick = () => speak("Hi! Let's get you to B2 in twelve weeks.");
   const remSave = (msg) => {
     S.reminder = { on: $("#rem-on").checked, time: $("#rem-time").value || "19:00", atLogin: $("#rem-on").checked && $("#rem-login").checked };
@@ -623,7 +677,23 @@ function settings(el) {
   $("#rem-time").onchange = () => remSave();
   $("#rem-login").onchange = () => remSave();
   const bkSt = $("#bk-st"), sel = $("#bk");
-  post("/api/backups", {}).then(({ backups }) => {
+  const clSt = $("#cl-st"), clShow = (c) => {
+    if (!clSt || !c) return;
+    clSt.className = c.error ? "status error" : "status good";
+    clSt.textContent = c.error || `Última copia: ${new Date(c.at).toLocaleString("es", { dateStyle: "short", timeStyle: "short" })} en ${c.folder}`;
+  };
+  const clNow = async () => { clSt.className = "status"; clSt.textContent = "Copiando…"; clShow((await post("/api/cloud/now", {})).cloud); };
+  $("#cl-pick")?.addEventListener("click", async () => {
+    const dir = await window.b2.pickFolder(); if (!dir) return;
+    S.cloud = { dir }; clearTimeout(saveTimer);
+    await post("/api/state/save", { state: S }); await clNow();
+    settings(el);
+    clShow((await post("/api/backups", {})).cloud);
+  });
+  $("#cl-now")?.addEventListener("click", clNow);
+  $("#cl-off")?.addEventListener("click", () => { delete S.cloud; save(); settings(el); });
+  post("/api/backups", {}).then(({ backups, cloud }) => {
+    clShow(cloud);
     sel.innerHTML = backups.length ? backups.map((b) => `<option value="${esc(b.day)}">${esc(b.day)} · ${new Date(b.updated_at).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}</option>`).join("") : `<option value="">Aún no hay copias</option>`;
   }).catch(() => { sel.innerHTML = `<option value="">No disponible</option>`; });
   $("#export").onclick = () => {
@@ -1072,11 +1142,18 @@ function test(el) {
   const L = PLACEMENT_LISTEN.length;
   function render() {
     if (step === 0) {
-      el.innerHTML = `<section class="card"><h2>Test de nivel</h2>
+      const welcome = !S.placement;
+      el.innerHTML = `<section class="card"><h2>${welcome ? `Hola, ${esc(ME.name)}: primero, tu nivel` : "Test de nivel"}</h2>
+        ${welcome ? `<p>Antes de empezar el plan, 10 minutos para saber desde dónde partes. Así empiezas en la semana que te corresponde y no pierdes tiempo con lo que ya sabes.</p>` : ""}
         <p>Dos partes, unos 10 minutos: <strong>escucha</strong> (${L} audios, cada uno se puede oír 2 veces) y <strong>habla</strong> (${PLACEMENT_SPEAK.length} preguntas; intenta hablar 30–60 segundos en cada una).</p>
         <p class="muted">Necesitas altavoces y micrófono. Si no puedes hablar ahora, también puedes escribir.</p>
-        <button class="primary" id="go">Empezar</button></section>`;
+        <div class="row"><button class="primary" id="go">Empezar el test</button>${welcome ? `<button class="secondary" id="skip">Ahora no, ir al plan</button>` : ""}</div></section>
+        ${welcome ? "" : `<section class="card"><h2>Simulacro B2</h2>
+        <p>Un examen de práctica de unos 25 minutos, con el formato de un examen oficial: dos audios a velocidad real y cuatro tareas de habla con tiempo. Te dice si ya llegas a B2.</p>
+        <button class="secondary" id="toexam">Ir al simulacro</button></section>`}`;
       $("#go").onclick = () => { step = 1; render(); };
+      $("#skip")?.addEventListener("click", () => go("plan"));
+      $("#toexam")?.addEventListener("click", () => go("exam"));
     } else if (step <= L) {
       const it = PLACEMENT_LISTEN[step - 1];
       let plays = 0;
@@ -1140,5 +1217,118 @@ function test(el) {
   render();
 }
 
+// ---------- simulacro B2: escucha (2 partes, 2 escuchas) + habla (4 tareas) → nota y veredicto ----------
+const verdict = (l, s, t) => (l < 50 || s < 50 ? (t >= 45 ? "Cerca de B2" : "Aún por debajo de B2")
+  : t >= 75 ? "B2 con margen" : t >= 60 ? "B2 alcanzado" : t >= 45 ? "Cerca de B2" : "Aún por debajo de B2");
+function exam(el) {
+  let X = null, step = 0, pair = [];
+  const picks = [[], []], speakRes = [];
+  const pool = () => CFG.listenVoices || CFG.voices || [];
+  const pickVoice = (pre) => { const c = pool().filter((v) => v.startsWith(pre)); return c[Math.floor(Math.random() * c.length)]; };
+  const history = () => (S.exams || []).length ? `<h3>Tus simulacros</h3><div class="table-wrap"><table><thead><tr><th scope="col">Fecha</th><th scope="col">Escucha</th><th scope="col">Habla</th><th scope="col">Total</th><th scope="col">Resultado</th></tr></thead>
+    <tbody>${S.exams.slice().reverse().map((e) => `<tr><td>${esc(e.date)}</td><td>${e.listen}</td><td>${e.speak}</td><td><strong>${e.total}</strong></td><td>${esc(e.verdict)}</td></tr>`).join("")}</tbody></table></div>` : "";
+  function render() {
+    stopAudio();
+    const nL = X?.listening.length || 2, nS = X?.speaking.length || 4;
+    if (step === 0) {
+      el.innerHTML = `<section class="card"><h2>Simulacro B2</h2>
+        <p>Unos 25 minutos, como el día del examen. Hazlo sin interrupciones, con auriculares y sin mirar el diccionario.</p>
+        <ol class="clean exam-parts">
+          <li><strong>Escucha · 2 partes.</strong> Una conversación y un monólogo a velocidad real. Cada audio se puede oír <strong>2 veces</strong>; las preguntas se ven mientras escuchas. No hay transcripción hasta el final.</li>
+          <li><strong>Habla · 4 tareas.</strong> Entrevista, turno largo, debate y opinión. Cada una tiene un tiempo sugerido: llénalo, porque una respuesta corta no llega a B2.</li>
+        </ol>
+        <p class="muted">Resultado: escucha y habla sobre 100 cada una, y un total. Para B2 hacen falta 60 de total y al menos 50 en cada parte.</p>
+        <button class="primary" id="start">Empezar simulacro</button><p class="status" id="st" role="status"></p>
+        ${history()}</section>`;
+      $("#start").onclick = async () => {
+        const b = $("#start"), st = $("#st"); b.disabled = true;
+        st.className = "status"; st.textContent = "Preparando tu examen… puede tardar hasta un minuto.";
+        try {
+          X = await api("/api/exam", {});
+          pair = Math.random() < 0.5 ? [pickVoice("af_"), pickVoice("am_")] : [pickVoice("am_"), pickVoice("af_")];
+          prefetch(pair, ...X.listening.map((l) => l.passage)); // el audio se prepara mientras lees las instrucciones
+          X.speaking.forEach((t) => speakRes.push({ ...t, text: "" }));
+          step = 1; render();
+        } catch (e) { st.className = "status error"; st.textContent = e.message; b.disabled = false; }
+      };
+    } else if (step <= nL) {
+      const i = step - 1, part = X.listening[i], ans = picks[i];
+      let plays = 0;
+      el.innerHTML = `<section class="card"><h2>Escucha · parte ${step} de ${nL}</h2>
+        <p class="muted">${i === 0 ? "Una conversación entre dos personas." : "Una persona hablando."} Lee las preguntas, luego pulsa escuchar. Puedes oírlo 2 veces.</p>
+        <button class="primary" id="play">▶ Escuchar (quedan 2)</button>
+        ${part.questions.map((q, k) => `<fieldset class="card"><legend lang="en">${k + 1}. ${esc(q.question)}</legend>
+          ${q.options.map((o, j) => `<button class="secondary opt" data-q="${k}" data-o="${j}" aria-pressed="${ans[k] === j}" lang="en">${esc(o)}</button>`).join("")}</fieldset>`).join("")}
+        <div class="row"><button class="primary" id="next">${step < nL ? "Siguiente parte" : "Pasar a hablar"}</button></div></section>`;
+      $("#play").onclick = async () => {
+        const b = $("#play"); b.disabled = true; plays++;
+        await speak(part.passage, 1, pair);
+        b.textContent = `▶ Escuchar (quedan ${2 - plays})`; b.disabled = plays >= 2;
+      };
+      el.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+        ans[b.dataset.q] = +b.dataset.o;
+        el.querySelectorAll(`.opt[data-q="${b.dataset.q}"]`).forEach((x) => x.setAttribute("aria-pressed", x === b));
+      });
+      $("#next").onclick = () => {
+        const missing = part.questions.filter((_, k) => ans[k] == null).length;
+        if (missing && !confirm(`Te ${missing === 1 ? "falta 1 pregunta" : `faltan ${missing} preguntas`}; contará${missing === 1 ? "" : "n"} como fallo${missing === 1 ? "" : "s"}. ¿Seguir?`)) return;
+        step++; render();
+      };
+    } else if (step <= nL + nS) {
+      const i = step - nL - 1, t = speakRes[i];
+      el.innerHTML = `<section class="card"><h2>Habla ${i + 1} de ${nS} · ${esc(t.part)}</h2>
+        <p style="font-size:20px" lang="en">${esc(t.prompt)}</p>
+        <p class="muted">Habla unos <strong>${Math.round(t.seconds)} segundos</strong>. Piensa 10 segundos y empieza; usa conectores (however, on the other hand, for example…).</p>
+        <div class="row"><button class="secondary" id="hear" aria-label="Escuchar la pregunta">▶</button>
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button></div>
+        <p class="status muted" id="st" role="status"></p>
+        <label for="ans" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="ans" rows="5" lang="en">${esc(t.text)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="next">${i + 1 < nS ? "Siguiente tarea" : "Terminar y corregir"}</button></div></section>`;
+      $("#hear").onclick = () => speak(t.prompt);
+      $("#mic").onclick = async (e) => {
+        const a = $("#ans"), before = a.value.trim();
+        const x = await micFlow(e.currentTarget, $("#st"), { onInterim: (y) => (a.value = `${before} ${y}`.trim()), lock: [$("#next")] });
+        if (x) { a.value = `${before} ${x}`.trim(); $("#st").className = "status good"; $("#st").textContent = "Listo. Puedes grabar más o pasar a la siguiente."; }
+      };
+      $("#next").onclick = () => { t.text = $("#ans").value.trim(); step++; render(); };
+    } else {
+      el.innerHTML = `<section class="card"><h2>Corrigiendo tu simulacro…</h2><p class="status" id="st" role="status">El examinador está evaluando tus respuestas orales.</p></section>`;
+      const total = X.listening.reduce((a, l) => a + l.questions.length, 0);
+      const correct = X.listening.reduce((a, l, i) => a + l.questions.filter((q, k) => picks[i][k] === q.answer_index).length, 0);
+      const L = Math.round((100 * correct) / total);
+      api("/api/exam/grade", { answers: speakRes }).then((g) => {
+        const Sp = Math.max(0, Math.min(100, Math.round(g.speaking_score))), T = Math.round((L + Sp) / 2), v = verdict(L, Sp, T);
+        S.exams = [...(S.exams || []), { date: today(), week: currentWeek() + 1, listen: L, speak: Sp, total: T, verdict: v, cefr: g.speaking_cefr }];
+        save();
+        const crit = [["Gramática", g.grammar], ["Vocabulario", g.vocabulary], ["Organización del discurso", g.discourse], ["Fluidez", g.fluency]];
+        el.innerHTML = `<section class="card"><h2>${esc(v)}</h2>
+          <div class="ring-row">${ring(L, "Escucha")}${ring(Sp, "Habla")}${ring(T, "Total")}</div>
+          <p>Escucha: <strong>${correct} de ${total}</strong> · Habla: <strong>${esc(g.speaking_cefr)}</strong>. Para B2: total 60 o más y al menos 50 en cada parte.</p>
+          <p>${esc(g.summary_es)}</p>
+          <h3>Habla por criterios (de 0 a 5; 3 es un B2 sólido)</h3>
+          <ul class="clean crit">${crit.map(([n, x]) => `<li><span>${n}</span><span class="crit-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(5, x)) * 20}%"></i></span><strong>${Math.round(x * 10) / 10}</strong></li>`).join("")}</ul>
+          <h3>Puntos fuertes</h3><ul class="clean">${g.strengths_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          <h3>Antes del examen real, corrige esto</h3><ul class="clean">${g.priorities_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          ${X.listening.map((l, i) => `<details><summary>Revisar escucha, parte ${i + 1}: ${esc(l.title)}</summary>
+            <p lang="en" style="white-space:pre-line">${esc(l.passage)}</p>
+            <ol class="clean">${l.questions.map((q, k) => { const me2 = picks[i][k], ok = me2 === q.answer_index; return `<li lang="en">${esc(q.question)}<br>
+              <span class="${ok ? "good" : "error"}">${ok ? "✓" : "✗"} Tu respuesta: ${me2 == null ? "(sin responder)" : esc(q.options[me2])}</span>${ok ? "" : `<br><span class="good">Correcta: ${esc(q.options[q.answer_index])}</span>`}</li>`; }).join("")}</ol>
+          </details>`).join("")}
+          <div class="row" style="margin-top:16px"><button class="primary" id="again">Hacer otro simulacro</button><button class="secondary" id="toplan">Ir al plan</button></div></section>`;
+        $("#again").onclick = () => exam(el);
+        $("#toplan").onclick = () => go("plan");
+        announce(v);
+      }).catch((e) => {
+        $("#st").className = "status error"; $("#st").textContent = e.message;
+        $("#st").insertAdjacentHTML("afterend", `<button class="primary" id="retry">Reintentar la corrección</button>`);
+        $("#retry").onclick = () => render();
+      });
+    }
+    $("#view").focus();
+  }
+  render();
+}
+
 speechSynthesis.onvoiceschanged = () => { if (location.hash === "#plan" || !location.hash) go("plan"); };
-go(views[location.hash.slice(1)] ? location.hash.slice(1) : "plan");
+// un perfil recién creado empieza por el test de nivel: así el plan arranca en la semana que le toca
+go(PROFILES.created ? "test" : views[location.hash.slice(1)] ? location.hash.slice(1) : "plan");

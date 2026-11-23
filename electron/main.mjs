@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Notification, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, session, shell } from "electron";
 import { copyFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,11 +40,26 @@ app.whenReady().then(async () => {
   let win;
   const open = (hash = "") => {
     if (win && !win.isDestroyed()) { if (hash) win.loadURL(`http://localhost:${port}/#${hash}`); return win.show(); }
-    win = new BrowserWindow({ width: 1100, height: 820, title: "B2 Coach", backgroundColor: "#f7f7f4" });
+    win = new BrowserWindow({ width: 1100, height: 820, title: "B2 Coach", backgroundColor: "#f7f7f4",
+      webPreferences: { preload: path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs") } });
     win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
     win.loadURL(`http://localhost:${port}/#${hash}`);
   };
   app.on("activate", () => open());
+  // elegir la carpeta de la copia en la nube (Google Drive, iCloud…): solo la que el usuario señala
+  ipcMain.handle("pick-folder", async () => {
+    const cloud = path.join(app.getPath("home"), "Library", "CloudStorage");
+    const r = await dialog.showOpenDialog(win, { title: "Carpeta para la copia de B2 Coach", buttonLabel: "Usar esta carpeta",
+      properties: ["openDirectory", "createDirectory"], defaultPath: existsSync(cloud) ? cloud : app.getPath("home") });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  // antes de salir, se escribe la copia en la nube que estuviera pendiente
+  let flushed = false;
+  app.on("before-quit", (e) => {
+    if (flushed) return;
+    e.preventDefault(); flushed = true;
+    server.flushCloud().finally(() => app.quit());
+  });
   // abierta al iniciar sesión solo para el recordatorio: sin ventana
   if (!app.getLoginItemSettings().wasOpenedAsHidden) open();
 

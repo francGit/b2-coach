@@ -1,13 +1,12 @@
 import http from "node:http";
-import { readFile, writeFile } from "node:fs/promises";
-import { existsSync, mkdirSync } from "node:fs";
+import { readFile, writeFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { phonemize } from "phonemizer";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -173,6 +172,52 @@ async function placement(body) {
   return out;
 }
 
+// ---------- simulacro B2: escucha (2 partes) + habla (4 tareas), formato tipo examen oficial ----------
+const Question = z.object({ question: z.string(), options: z.array(z.string()), answer_index: z.number() });
+const Exam = z.object({
+  listening: z.array(z.object({
+    title: z.string(),
+    passage: z.string().describe("Natural spoken American English at B2 exam level, 230-300 words, written AS IT IS SAID (contractions, reductions like gonna/wanna, fillers). Part 1 is a conversation with every line prefixed 'A:' or 'B:'; part 2 is a monologue (podcast host, talk or long voicemail) with no prefixes"),
+    questions: z.array(Question).describe("5 questions, 3 options each: gist, specific detail, speaker attitude/opinion and inference. Wrong options must be mentioned or implied in the audio, as in real exams"),
+  })).describe("Exactly 2 parts: a conversation, then a monologue, on different topics"),
+  speaking: z.array(z.object({
+    part: z.string().describe("Task name in Spanish, e.g. 'Entrevista', 'Turno largo', 'Debate', 'Opinión'"),
+    prompt: z.string().describe("What the examiner says, in English"),
+    seconds: z.number().describe("Suggested speaking time"),
+  })).describe("Exactly 4 tasks: 1 interview question about the learner's life (45 s); 2 long turn comparing two situations and saying which is better (60 s); 3 discussion of pros and cons of an issue (90 s); 4 abstract opinion question that needs justification and examples (60 s)"),
+});
+const ExamGrade = z.object({
+  grammar: z.number().describe("0-5, Cambridge B2 descriptors: 3 = solid B2"),
+  vocabulary: z.number().describe("0-5"),
+  discourse: z.number().describe("0-5: organisation, connectors, relevance and length of each answer"),
+  fluency: z.number().describe("0-5: judged from answer length, hesitation markers and self-correction in the transcript"),
+  speaking_cefr: z.enum(["A2", "B1", "B1+", "B2", "B2+", "C1"]),
+  speaking_score: z.number().describe("0-100: 60 = just reaches B2, 75 = comfortably B2, 90+ = C1"),
+  summary_es: z.string().describe("2-3 sentences in Spanish"),
+  strengths_es: z.array(z.string()).describe("2-3 strengths, Spanish"),
+  priorities_es: z.array(z.string()).describe("2-3 things to fix before the real exam, Spanish, concrete"),
+});
+const EXAM_TOPICS = ["working remotely", "a problem in the neighborhood", "planning a group trip", "health habits", "kids and screens", "volunteering", "moving to a new city", "online shopping", "changing jobs", "everyday environmental choices", "learning a new skill", "team sports", "renting vs buying a home", "social media and friendship"];
+async function exam() {
+  const topics = [...EXAM_TOPICS].sort(() => Math.random() - 0.5).slice(0, 4);
+  const out = await json({
+    schema: Exam,
+    effort: "low",
+    messages: [{ role: "user", content: `Write a B2 mock exam (like Cambridge B2 First / Linguaskill in format and difficulty) for a Spanish speaker preparing for B2 in American English: listening and speaking only. Use these topics, one per listening part and the rest for speaking: ${topics.join("; ")}.` }],
+  });
+  out.listening.forEach((l) => (l.passage = splitDialogue(l.passage)));
+  return out;
+}
+async function examGrade(body) {
+  const answers = (body.answers || []).map((a, i) => `Task ${i + 1} (${a.part}, about ${a.seconds} s): ${a.prompt}\nLEARNER: ${a.text || "(no answer)"}`).join("\n\n");
+  return json({
+    schema: ExamGrade,
+    effort: "medium",
+    system: `${EXAMINER} This is the speaking section of a B2 mock exam. Grade like a strict official examiner: a short answer that does not fill the suggested time, or one that avoids the task, cannot get B2 marks.`,
+    messages: [{ role: "user", content: answers }],
+  });
+}
+
 async function listening(body) {
   const out = await json({
     schema: Listening,
@@ -250,7 +295,7 @@ async function getKokoro() {
   if (!kokoro) kokoro = (async () => {
     const { env } = await import("@huggingface/transformers");
     env.cacheDir = path.join(process.env.B2_DATA || here, "models");
-    const { KokoroTTS } = await import("kokoro-js");
+    const { KokoroTTS } = await importQuiet("kokoro-js");
     return KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", { dtype: "q8", device: "cpu" });
   })().catch((e) => { kokoro = null; throw e; });
   return kokoro;
@@ -401,9 +446,42 @@ function stateSave({ state, keepPrevious }) {
   db.prepare("INSERT INTO states (profile, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(profile) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at").run(id, json, now);
   db.prepare("INSERT INTO snapshots (profile, day, json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(profile, day) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at").run(id, new Date().toLocaleDateString("sv"), json, now); // día local
   db.prepare("DELETE FROM snapshots WHERE profile = ? AND day NOT IN (SELECT day FROM snapshots WHERE profile = ? ORDER BY day DESC LIMIT 90)").run(id, id);
+  cloudSchedule(id, state);
   return { updated_at: now };
 }
-const backupsList = () => ({ backups: db.prepare("SELECT day, updated_at, length(json) AS size FROM snapshots WHERE profile = ? ORDER BY day DESC").all(me()) });
+const backupsList = () => { const id = me(); return { cloud: cloudStatus.get(id) || null, backups: db.prepare("SELECT day, updated_at, length(json) AS size FROM snapshots WHERE profile = ? ORDER BY day DESC").all(id) }; };
+
+// ---------- copia en una carpeta sincronizada (Google Drive, iCloud Drive, Dropbox) ----------
+// solo se escribe dentro de <carpeta>/B2 Coach/<perfil>/: progreso.json (lo último) y una copia por día (30 días)
+const cloudStatus = new Map(), cloudPending = new Map();
+function cloudSchedule(id, state) {
+  if (!state.cloud?.dir) return;
+  clearTimeout(cloudPending.get(id));
+  cloudPending.set(id, setTimeout(() => cloudWrite(id), 15000)); // agrupa cambios seguidos en una sola escritura
+}
+async function cloudWrite(id) {
+  clearTimeout(cloudPending.get(id)); cloudPending.delete(id);
+  const row = db.prepare("SELECT p.name, s.json FROM profiles p JOIN states s ON s.profile = p.id WHERE p.id = ?").get(id);
+  const state = row && JSON.parse(row.json), dir = state?.cloud?.dir;
+  if (!dir) return null;
+  try {
+    if (!path.isAbsolute(dir) || !existsSync(dir) || !statSync(dir).isDirectory()) throw new Error("La carpeta no está disponible. ¿Está abierta la app de Google Drive?");
+    const folder = path.join(dir, "B2 Coach", row.name.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || `perfil ${id}`);
+    await mkdir(folder, { recursive: true });
+    const now = new Date(), body = JSON.stringify({ app: "b2coach", version: 1, exported_at: now.toISOString(), profile: row.name, state }, null, 2);
+    for (const name of ["progreso.json", `progreso-${now.toLocaleDateString("sv")}.json`]) {
+      await writeFile(path.join(folder, `.${name}.tmp`), body); // sin archivos a medias en la nube
+      await rename(path.join(folder, `.${name}.tmp`), path.join(folder, name));
+    }
+    const daily = (await readdir(folder)).filter((f) => /^progreso-\d{4}-\d\d-\d\d\.json$/.test(f)).sort();
+    for (const f of daily.slice(0, -30)) await unlink(path.join(folder, f));
+    cloudStatus.set(id, { at: now.toISOString(), folder });
+  } catch (e) { cloudStatus.set(id, { error: e.message }); }
+  return cloudStatus.get(id);
+}
+const cloudNow = async () => ({ cloud: await cloudWrite(me()) });
+// al cerrar la app no se pierde la última copia pendiente
+export const flushCloud = () => Promise.all([...cloudPending.keys()].map(cloudWrite));
 function backupRestore({ day }) {
   const row = db.prepare("SELECT json FROM snapshots WHERE profile = ? AND day = ?").get(me(), String(day || "")) ?? fail(404, "No hay copia de ese día.");
   return { state: JSON.parse(row.json) };
@@ -433,16 +511,24 @@ function esWord(w) {
   return out;
 }
 const ipaCache = new Map();
+// phonemizer (espeak compilado con Emscripten, también dentro de kokoro-js) instala al cargarse manejadores
+// globales que relanzan cualquier error no capturado y tumban la app entera: se quitan justo después de cargar
+async function importQuiet(spec) {
+  const events = ["unhandledRejection", "uncaughtException"], before = events.map((e) => new Set(process.listeners(e)));
+  try { return await import(spec); }
+  finally { events.forEach((e, i) => process.listeners(e).forEach((l) => before[i].has(l) || process.off(e, l))); }
+}
 async function ipa({ text }) {
   text = String(text || "").slice(0, 500);
   if (!ipaCache.has(text)) {
+    const { phonemize } = await importQuiet("phonemizer");
     const ipa = (await phonemize(text, "en-us")).join(" · ");
     ipaCache.set(text, { ipa, es: ipa.split(" ").map((w) => w === "·" ? "·" : esWord(w)).join(" ") });
   }
   return ipaCache.get(text);
 }
 
-const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
+const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/exam": exam, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {
