@@ -1,0 +1,1144 @@
+import { WEEKS, DAILY, PLACEMENT_LISTEN, PLACEMENT_SPEAK, EXTRA } from "./plan.js";
+
+// ---------- estado ----------
+const KEY = "b2coach.v1";
+const today = () => new Date().toISOString().slice(0, 10);
+function load() {
+  try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; }
+}
+const DEFAULTS = () => ({ start: today(), days: {}, deck: [], sessions: [], listenLog: [], pronLog: [], voice: "", rate: 1 });
+// el progreso vive en SQLite (servidor local); localStorage queda solo como copia rápida
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return d;
+}
+
+// ---------- inicio de sesión: cada persona tiene su perfil (PIN opcional) y su propio plan ----------
+// pantalla completa sobre la app hasta que se elige o se crea un perfil
+function profileGate() {
+  const h = (x) => String(x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const shell = document.querySelector(".shell");
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.className = "login"; box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-labelledby", "login-h");
+    document.body.append(box); shell.inert = true;
+    const done = (P) => { box.remove(); shell.inert = false; resolve(P); };
+    const newForm = (first) => `
+      <form id="new" class="login-new">
+        <h3>${first ? "Crea tu perfil para empezar" : "Nuevo perfil"}</h3>
+        <label>Nombre <input type="text" id="n-name" maxlength="30" autocomplete="off" required></label>
+        <label>PIN (opcional, 4 a 8 números) <input type="password" id="n-pin" inputmode="numeric" pattern="\\d{4,8}" maxlength="8" autocomplete="new-password"></label>
+        <p class="muted">Con PIN, nadie más puede abrir tu plan desde este Mac.</p>
+        <button class="primary" type="submit">Crear y entrar</button>
+      </form>`;
+    const render = (P, msg = "") => {
+      const first = !P.profiles.length;
+      box.innerHTML = `<div class="login-card">
+        <div class="brand"><div class="logo" aria-hidden="true">B2</div><h1>B2 Coach<small>Inglés americano · 12 semanas</small></h1></div>
+        <h2 id="login-h">${first ? "Bienvenido" : "¿Quién va a practicar?"}</h2>
+        ${first ? "" : `<div class="who-list">${P.profiles.map((p) => `<button type="button" class="who-btn" data-id="${p.id}" data-pin="${p.hasPin}" data-name="${h(p.name)}">
+          <span class="avatar" aria-hidden="true">${h(p.name[0].toUpperCase())}</span><span>${h(p.name)}</span>${p.hasPin ? '<span class="muted">· con PIN</span>' : ""}</button>`).join("")}</div>
+          <form id="pin-form" hidden><label><span id="pin-l">PIN</span> <input type="password" id="pin" inputmode="numeric" maxlength="8" autocomplete="current-password"></label>
+          <button class="primary" type="submit">Entrar</button></form>
+          <details id="add"><summary>Añadir otra persona</summary>${newForm(false)}</details>`}
+        ${first ? newForm(true) : ""}
+        <p class="status error" id="login-st" role="alert">${h(msg)}</p></div>`;
+      const st = box.querySelector("#login-st"), err = (e) => { st.textContent = e.message; };
+      let chosen;
+      box.querySelectorAll(".who-btn").forEach((b) => b.onclick = () => {
+        chosen = +b.dataset.id; st.textContent = "";
+        box.querySelectorAll(".who-btn").forEach((x) => x.setAttribute("aria-pressed", x === b));
+        if (b.dataset.pin !== "true") return post("/api/login", { id: chosen }).then(done, err);
+        const f = box.querySelector("#pin-form"); f.hidden = false;
+        box.querySelector("#pin-l").textContent = `PIN de ${b.dataset.name}`;
+        box.querySelector("#pin").value = ""; box.querySelector("#pin").focus();
+      });
+      box.querySelector("#pin-form")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        post("/api/login", { id: chosen, pin: box.querySelector("#pin").value }).then(done, (e2) => { err(e2); box.querySelector("#pin").select(); });
+      });
+      box.querySelector("#new").addEventListener("submit", (e) => {
+        e.preventDefault();
+        post("/api/profiles/create", { name: box.querySelector("#n-name").value, pin: box.querySelector("#n-pin").value }).then(done, err);
+      });
+      (box.querySelector(".who-btn") || box.querySelector("#n-name")).focus();
+    };
+    post("/api/profiles", {}).then((P) => P.active ? done(P) : render(P), (e) => render({ profiles: [] }, e.message));
+  });
+}
+const PROFILES = await profileGate();
+const ME = PROFILES.profiles.find((p) => p.id === PROFILES.active);
+const LOCAL = `${KEY}.${ME.id}`; // copia rápida por perfil
+const stored = await post("/api/state/get", {}).catch(() => ({}));
+// primera vez con SQLite: se migra lo que hubiera en localStorage (solo el perfil que heredó los datos antiguos)
+const S = Object.assign(DEFAULTS(), stored.state || (ME.id === 1 ? load() : {}));
+let saveTimer;
+// guarda ya lo pendiente, cierra la sesión y vuelve a la pantalla de perfiles
+async function logout() {
+  clearTimeout(saveTimer);
+  await post("/api/state/save", { state: S }).catch(() => {});
+  await post("/api/logout", {});
+  location.reload();
+}
+const save = () => {
+  try { localStorage.setItem(LOCAL, JSON.stringify(S)); } catch {}
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => post("/api/state/save", { state: S }).catch((e) => console.warn("No se guardó el progreso:", e.message)), 300);
+};
+addEventListener("beforeunload", () => navigator.sendBeacon?.("/api/state/save", new Blob([JSON.stringify({ state: S })], { type: "application/json" })));
+save();
+// reemplaza todo el progreso (importar o restaurar una copia) y recarga la app
+async function replaceState(next) {
+  await post("/api/state/save", { state: Object.assign(DEFAULTS(), next), keepPrevious: true });
+  try { localStorage.setItem(LOCAL, JSON.stringify(Object.assign(DEFAULTS(), next))); } catch {}
+  location.reload();
+}
+
+const dayIndex = () => Math.max(0, Math.floor((Date.parse(today()) - Date.parse(S.start)) / 864e5));
+const off = () => S.weekOffset || 0; // semanas saltadas por el test de nivel
+const currentWeek = () => Math.min(11, Math.floor(dayIndex() / 7) + off());
+let selWeek = currentWeek();
+const dayKey = () => `d${dayIndex()}`;
+function markDone(task) {
+  S.days[dayKey()] = { ...(S.days[dayKey()] || {}), [task]: true };
+  save();
+}
+
+// ---------- iconos (trazo, estilo Lucide) y anillo de puntuación ----------
+const svg = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  mic: svg('<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/>'),
+  headphones: svg('<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>'),
+  flame: svg('<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1-2.1-.2-4 2-6 .5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.2.4-2.3 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>'),
+  target: svg('<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>'),
+};
+// puntuación 0-100 como anillo (naranja → rosa), con el número en el centro
+function ring(score, label) {
+  const v = Math.max(0, Math.min(100, Math.round(score))), c = 2 * Math.PI * 44;
+  return `<div class="ring" role="img" aria-label="${esc(label)}: ${v} de 100"><svg viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="44" fill="none" stroke-width="10"/>
+    <circle class="val" cx="50" cy="50" r="44" fill="none" stroke-width="10" stroke-dasharray="${(c * v) / 100} ${c}"/></svg><div><b>${v}</b><span>${esc(label)}</span></div></div>`;
+}
+// resumen fijo en la barra lateral: nivel actual y racha
+function sideStats() {
+  const box = document.getElementById("side-stats"); if (!box) return;
+  const n = streak();
+  box.innerHTML = `<div class="who"><span class="avatar" aria-hidden="true">${esc(ME.name[0].toUpperCase())}</span><div><b>${esc(ME.name)}</b>
+      <button class="link" id="switch">Cambiar de perfil</button></div></div>
+    <div class="stat">${ICON.target}<div><b>${esc(myLevel())}</b><span>Nivel actual</span></div></div>
+    <div class="stat">${ICON.flame}<div><b>${n} ${n === 1 ? "día" : "días"}</b><span>Racha</span></div></div>`;
+  box.querySelector("#switch").onclick = logout;
+}
+
+// ---------- utilidades ----------
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const announce = (t) => { $("#live").textContent = t; };
+
+async function api(path, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 200000);
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+    return data;
+  } catch (e) {
+    throw new Error(e.name === "AbortError" ? "La IA tardó más de 3 minutos. Inténtalo otra vez." : e.message);
+  } finally { clearTimeout(timer); }
+}
+
+// voz (Text-to-Speech del navegador)
+function voices() { return speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en")); }
+const VOICE_INFO = { af_heart: "Heart · mujer, cálida", am_michael: "Michael · hombre, natural", af_bella: "Bella · mujer, expresiva", am_puck: "Puck · hombre, animado" };
+let player = new Audio();
+const audioCache = new Map();
+function stopAudio() { player.pause(); speechSynthesis.cancel(); }
+
+// pide (una sola vez) el audio de un texto; sirve también para precargar
+function audioUrl(text, voices) {
+  const [voice, voice2] = voices || [CFG.voices.includes(S.voice) ? S.voice : CFG.voices[0]];
+  const key = `${voice}|${voice2}|${text}`;
+  if (!audioCache.has(key)) {
+    const p = fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice, voice2 }) })
+      .then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return URL.createObjectURL(await r.blob()); });
+    p.catch(() => audioCache.delete(key));
+    audioCache.set(key, p);
+  }
+  return audioCache.get(key);
+}
+const prefetch = (voices, ...texts) => cfgReady.then(() => CFG.tts && texts.forEach((t) => audioUrl(t, voices).catch(() => {})));
+
+// voz natural (Gemini TTS, inglés americano) con respaldo en la voz del sistema
+// la voz del sistema menos robótica: Premium/Mejorada > Siri > Samantha/Ava > cualquier en-US
+function bestSystemVoice() {
+  const us = voices().filter((v) => v.lang === "en-US" && !/Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Wobble|Jester|Organ|Trinoids|Whisper|Zarvox|Superstar|Good News|Albert|Fred|Grandma|Grandpa|Eddy|Flo|Reed|Rocko|Sandy|Shelley|Junior|Ralph|Kathy/.test(v.name));
+  return us.find((v) => /Premium|Mejorada|Enhanced/i.test(v.name)) || us.find((v) => /Siri/i.test(v.name))
+    || us.find((v) => /^(Ava|Samantha|Allison|Susan|Tom|Nathan|Zoe|Evan)/.test(v.name)) || us[0] || voices()[0];
+}
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.setAttribute("role", "status"); t.textContent = msg;
+  document.body.append(t); setTimeout(() => t.remove(), 9000);
+}
+
+async function speak(text, rate = S.rate, voices) {
+  stopAudio();
+  await cfgReady;
+  if (CFG.tts) {
+    try {
+      const slow = setTimeout(() => toast("Preparando el audio… (la primera vez de un texto largo tarda un poco)"), 1500);
+      const url = await audioUrl(text, voices).finally(() => clearTimeout(slow));
+      player = new Audio(url);
+      player.playbackRate = rate; // conserva el tono
+      await new Promise((resolve) => { player.onended = player.onpause = player.onerror = resolve; player.play().catch(resolve); });
+      return;
+    } catch (e) {
+      console.warn("Voz natural no disponible, uso la del sistema:", e.message);
+      if (!speak.warned) {
+        speak.warned = true;
+        toast("La voz natural falló; uso la voz del Mac.");
+      }
+    }
+  }
+  return new Promise((resolve) => {
+    const u = new SpeechSynthesisUtterance(text.replace(/^[AB]:\s*/gm, ""));
+    u.lang = "en-US"; u.rate = rate;
+    const v = voices().find((v) => v.name === S.voice) || bestSystemVoice();
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.onend = u.onerror = resolve;
+    speechSynthesis.speak(u);
+  });
+}
+
+// voz → texto. En Electron el reconocimiento del navegador no funciona, así que se graba y transcribe Gemini.
+const SR = navigator.userAgent.includes("Electron") ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+let CFG = {};
+const cfgReady = fetch("/api/config").then((r) => r.json()).then((c) => { CFG = c; if (location.hash === "#plan" || !location.hash) go("plan"); }).catch(() => {});
+
+// graba hasta listenOnce.stop() (o 2 min), convierte a WAV 16 kHz mono y lo transcribe en el servidor
+// autoStop: corta solo cuando hablas y luego callas `pause` ms; si nadie habla en 12 s, para sin transcribir
+async function recordWav(onPhase, { autoStop, pause = 2000, onLevel } = {}) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { throw new Error("Permite el micrófono (Ajustes del sistema → Privacidad → Micrófono)."); }
+  const rec = new MediaRecorder(stream), chunks = [];
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  const stopped = new Promise((r) => (rec.onstop = r));
+  const stop = () => rec.state === "recording" && rec.stop();
+  let cancelled = false, spoke = !autoStop, vad, actx;
+  rec.start();
+  const timer = setTimeout(stop, 120000);
+  listenOnce.stop = stop;
+  listenOnce.cancel = () => { cancelled = true; stop(); };
+  if (autoStop || onLevel) {
+    actx = new AudioContext();
+    const an = actx.createAnalyser(); an.fftSize = 2048;
+    actx.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize), t0 = Date.now();
+    let noise = 0.008, quietSince = t0;
+    vad = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0; for (const v of buf) sum += v * v;
+      const rms = Math.sqrt(sum / buf.length);
+      onLevel?.(Math.min(1, rms * 12));
+      if (!autoStop) return;
+      if (Date.now() - t0 < 400) { noise = Math.max(noise, rms); return; } // ruido de fondo
+      if (rms > Math.max(0.02, noise * 2.5)) { spoke = true; quietSince = Date.now(); }
+      else if (spoke && Date.now() - quietSince > pause) stop();
+      else if (!spoke && Date.now() - t0 > 12000) stop();
+    }, 100);
+  }
+  await stopped;
+  clearInterval(vad); actx?.close();
+  if (cancelled || !spoke) {
+    clearTimeout(timer); stream.getTracks().forEach((t) => t.stop());
+    throw Object.assign(new Error(cancelled ? "Cancelado." : "No te oí."), { cancelled, silent: !cancelled });
+  }
+  onPhase?.("processing");
+  clearTimeout(timer); stream.getTracks().forEach((t) => t.stop());
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(await new Blob(chunks).arrayBuffer())
+    .catch(() => { throw new Error("La grabación quedó vacía. Pulsa el micrófono, habla y luego pulsa ■."); })
+    .finally(() => ctx.close());
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const buf = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, t) => [...t].forEach((c, i) => buf.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); buf.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVEfmt "); buf.setUint32(16, 16, true);
+  buf.setUint16(20, 1, true); buf.setUint16(22, 1, true); buf.setUint32(24, 16000, true); buf.setUint32(28, 32000, true);
+  buf.setUint16(32, 2, true); buf.setUint16(34, 16, true); str(36, "data"); buf.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((v, i) => buf.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
+  let bin = ""; const bytes = new Uint8Array(buf.buffer);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function recordAndTranscribe(onPhase, opts) {
+  const { text } = await api("/api/transcribe", { audio: await recordWav(onPhase, opts) });
+  if (!text) throw new Error("No se oyó nada. Prueba otra vez.");
+  return text;
+}
+
+function listenOnce(onInterim, onPhase) {
+  if (!SR && CFG.transcribe) return recordAndTranscribe(onPhase);
+  return new Promise((resolve, reject) => {
+    if (!SR) return reject(new Error("El dictado necesita GEMINI_API_KEY en .env. Mientras, escribe tu respuesta."));
+    const rec = new SR();
+    rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1;
+    let finalText = "";
+    rec.onresult = (e) => {
+      let interim = "";
+      for (const r of e.results) (r.isFinal ? (finalText = r[0].transcript) : (interim += r[0].transcript));
+      onInterim?.(finalText || interim);
+    };
+    rec.onerror = (e) => reject(new Error(e.error === "not-allowed" ? "Permite el micrófono para esta página." : e.error === "no-speech" ? "No se oyó nada. Prueba otra vez." : `Micrófono: ${e.error}`));
+    rec.onend = () => resolve(finalText);
+    rec.start();
+    listenOnce.stop = () => { onPhase?.("processing"); rec.stop(); };
+  });
+}
+
+// Un solo flujo de micrófono para todas las vistas: grabando (con reloj) → transcribiendo → listo.
+// Mientras transcribe, el botón y los controles de `lock` quedan bloqueados para no perder la respuesta.
+async function micFlow(btn, status, { onInterim, stopHTML = "■", lock = [], capture = listenOnce, busyText = "Transcribiendo tu voz… suele tardar unos segundos" } = {}) {
+  if (btn.dataset.phase === "rec") return listenOnce.stop?.();
+  if (btn.dataset.phase === "busy") return null;
+  const idleHTML = btn.innerHTML, idleLabel = btn.getAttribute("aria-label");
+  const say = (html, cls = "status muted") => { status.className = cls; status.innerHTML = html; };
+  stopAudio();
+  btn.dataset.phase = "rec"; btn.setAttribute("aria-pressed", "true"); btn.innerHTML = stopHTML;
+  if (idleLabel) btn.setAttribute("aria-label", "Terminar grabación");
+  const t0 = Date.now();
+  const clock = () => { const sec = Math.floor((Date.now() - t0) / 1000); say(`<span class="rec-dot" aria-hidden="true"></span>Grabando ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} · pulsa ■ cuando termines`); };
+  clock(); const tick = setInterval(clock, 1000);
+  const busy = () => {
+    clearInterval(tick);
+    btn.dataset.phase = "busy"; btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>`;
+    if (idleLabel) btn.setAttribute("aria-label", "Procesando");
+    lock.forEach((el) => el && (el.disabled = true));
+    say(`<span class="spinner" aria-hidden="true"></span>${busyText}`);
+  };
+  try {
+    const text = await capture(onInterim, (phase) => phase === "processing" && busy());
+    say("");
+    return text;
+  } catch (e) {
+    say(esc(e.message), "status error");
+    return null;
+  } finally {
+    clearInterval(tick);
+    btn.dataset.phase = ""; btn.disabled = false; btn.removeAttribute("aria-busy"); btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = idleHTML;
+    if (idleLabel) btn.setAttribute("aria-label", idleLabel);
+    lock.forEach((el) => el && (el.disabled = false));
+  }
+}
+
+const REDUCED = { gonna: "going to", wanna: "want to", gotta: "got to", kinda: "kind of", sorta: "sort of", dunno: "do not know", lemme: "let me", gimme: "give me", "y'know": "you know", "'cause": "because", cuz: "because", ya: "you", outta: "out of", lotta: "lot of", whaddaya: "what do you",
+  "i'm": "i am", "you're": "you are", "we're": "we are", "they're": "they are", "it's": "it is", "that's": "that is", "don't": "do not", "can't": "can not", "won't": "will not", "i've": "i have", "i'll": "i will", "dont": "do not", "im": "i am" };
+const words = (s) => s.toLowerCase().replace(/[’]/g, "'").replace(/[^a-z0-9'\s]/g, " ").split(/\s+/).filter(Boolean).map((w) => w.replace(/in'$/, "ing")).flatMap((w) => (REDUCED[w] || w).split(" ")); // workin' = working
+// qué palabras del objetivo aparecen, en orden, en lo dicho (LCS)
+function compare(target, said) {
+  // cada palabra comparable recuerda de qué palabra visible del objetivo viene
+  const shown = target.split(/\s+/).filter(Boolean), owner = [], a = [];
+  shown.forEach((w, k) => words(w).forEach((x) => { a.push(x); owner.push(k); }));
+  const b = words(said);
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--)
+    dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const hit = new Array(a.length).fill(false);
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (a[i] === b[j]) { hit[i] = true; i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  const ok = shown.map((_, k) => owner.every((o, i) => o !== k || hit[i]));
+  const html = shown.map((w, k) => `<span class="${ok[k] ? "w-ok" : "w-miss"}">${esc(w)}</span>`).join(" ");
+  return { pct: a.length ? Math.round((100 * hit.filter(Boolean).length) / a.length) : 0, html };
+}
+
+// repetición espaciada (Leitner)
+const BOX_DAYS = [0, 1, 3, 7, 14, 30];
+function addCard(front, back, note = "") {
+  if (S.deck.some((c) => c.front === front)) return;
+  S.deck.push({ front, back, note, box: 0, due: today() });
+}
+const dueCards = () => S.deck.filter((c) => c.due <= today());
+
+// ---------- vistas ----------
+const views = { plan, talk, listen, shadow, review, test, free, settings };
+function go(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
+  document.querySelector(`nav button[data-view="${name}"]`).setAttribute("aria-current", "page");
+  stopAudio(); listenOnce.cancel?.(); // no dejar el micrófono abierto al cambiar de sección
+  views[name]($("#view"));
+  sideStats();
+  $("#view").focus();
+  location.hash = name;
+}
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
+
+function weekProgress(w) {
+  let done = 0;
+  for (let d = (w - off()) * 7; d < (w - off()) * 7 + 7; d++) done += Object.keys(S.days[`d${d}`] || {}).length;
+  return Math.round((100 * done) / (7 * DAILY.length));
+}
+
+// ---------- sesión de hoy ----------
+// minutos por tarea según el tiempo diario elegido; el orden es el óptimo: calentar la boca,
+// entrenar el oído, aplicar en conversación y fijar con repaso espaciado
+const PLANS = {
+  30: { shadow: 5, listen: 10, talk: 10, review: 5 },
+  45: { shadow: 10, listen: 15, talk: 15, review: 5 },
+  60: { shadow: 10, listen: 20, talk: 25, review: 5 },
+};
+const WHY = {
+  shadow: "Calienta la boca y el oído imitando frases de la semana",
+  listen: "Un audio nuevo: preguntas + dictado (con 60 min, haz también uno con audio real)",
+  talk: "Conversación por voz con el escenario de la semana, y evalúala",
+  review: "Repasa las tarjetas que tocan hoy",
+};
+const VIEW = { shadow: "shadow", listen: "listen", talk: "talk", review: "review" };
+// recomendado según el test de nivel: cuanto más lejos de B2, más tiempo
+const recommended = () => ({ A1: 60, A2: 60, B1: 45 }[S.placement?.overall_cefr?.replace("+", "")] || 45);
+const dailyMin = () => (PLANS[S.minutes] ? S.minutes : recommended());
+const daily = () => DAILY.map((t) => ({ ...t, min: PLANS[dailyMin()][t.id] }));
+const dayDone = (k) => DAILY.every((t) => S.days[k]?.[t.id]);
+function streak() {
+  let n = 0, d = dayIndex();
+  if (!dayDone(`d${d}`)) d--; // hoy aún cuenta si no has terminado
+  while (d >= 0 && dayDone(`d${d}`)) { n++; d--; }
+  return n;
+}
+function todayHTML() {
+  const done = S.days[dayKey()] || {}, tasks = daily(), next = tasks.find((t) => !done[t.id]);
+  const left = tasks.filter((t) => !done[t.id]).reduce((a, t) => a + t.min, 0);
+  const wkStart = Math.floor(dayIndex() / 7) * 7, missed = [];
+  for (let d = wkStart; d < dayIndex(); d++) if (!dayDone(`d${d}`)) missed.push(d - wkStart + 1);
+  const n = streak();
+  return `<section class="card" id="today">
+    <h2>Hoy · día ${dayIndex() + 1} de 84</h2>
+    <p class="muted">${next ? `Te quedan unos <strong>${left} min</strong>. Hazlo en este orden:` : "¡Sesión de hoy completa! Mañana sigue."}
+      ${n > 1 ? ` · ${ICON.flame} ${n} días seguidos` : ""}</p>
+    <ol class="today">${tasks.map((t) => `<li class="${done[t.id] ? "t-done" : t === next ? "t-next" : ""}">
+      <span class="t-check" aria-hidden="true">${done[t.id] ? "✓" : ""}</span>
+      <span class="t-body"><strong>${t.label}</strong> · ${t.min} min<br><span class="muted">${WHY[t.id]}</span></span>
+      ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${VIEW[t.id]}">${t === next ? "Empezar" : "Ir"}</button>`}
+    </li>`).join("")}</ol>
+    ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy una tarea extra (la conversación es la que más cuenta) o recupera el fin de semana.</p>` : ""}
+    <p class="muted">¿Te sobra tiempo? <a href="#free" data-go-free>Ideas de series y podcasts para tu nivel →</a></p>
+    <p class="muted" style="margin-top:8px">Cada tarea se marca sola al terminarla. Tiempo diario:
+      ${[30, 45, 60].map((m) => `<button class="secondary${m === dailyMin() ? " t-sel" : ""}" data-min="${m}" aria-pressed="${m === dailyMin()}">${m} min${m === recommended() ? " (recomendado)" : ""}</button>`).join(" ")}</p>
+  </section>`;
+}
+
+// ---------- tiempo libre con inglés real ----------
+const SEARCH = {
+  podcast: (q) => `https://podcasts.apple.com/search?term=${encodeURIComponent(q)}`,
+  youtube: (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+  watch: (q) => `https://www.google.com/search?q=${encodeURIComponent(q + " dónde ver")}`,
+};
+const weekFree = () => { const s0 = Math.floor(dayIndex() / 7) * 7; let m = 0; for (let d = s0; d < s0 + 7; d++) m += S.free?.[`d${d}`] || 0; return m; };
+// nivel actual: la última evaluación oral, si no el test de nivel, si no el de la semana
+const myLevel = () => S.sessions.at(-1)?.cefr || S.placement?.overall_cefr || WEEKS[currentWeek()].level;
+const rank = (l) => (/C|B2/.test(l) && !/B1/.test(l) ? 2 : /B1-B2|B1\+/.test(l) ? 1.5 : 1);
+const group = (k) => (/Podcast/.test(k) ? "podcast" : /YouTube/.test(k) ? "youtube" : "watch");
+function freeHTML() {
+  const lvl = myLevel(), r = rank(lvl), fit = (x) => Math.abs(rank(x.level) - r);
+  const sorted = [...EXTRA].sort((a, b) => fit(a) - fit(b));
+  // lo más adecuado a tu nivel: un podcast, un canal y una serie
+  const picks = ["podcast", "youtube", "watch"].map((g) => sorted.find((x) => group(x.kind) === g));
+  const item = (x) => `<li><a href="${SEARCH[x.search](x.name)}" target="_blank" rel="noopener"><strong lang="en">${esc(x.name)}</strong></a>
+    <span class="muted">· ${esc(x.kind)} · ${esc(x.level)}</span><br>${esc(x.why)}</li>`;
+  return `<section class="card" id="free">
+    <h2>En tu tiempo libre</h2>
+    <p class="muted">Suma inglés americano real: en el coche, cocinando o antes de dormir. Con subtítulos <strong>en inglés</strong>, nunca en español. Meta: 15-30 min al día. Todo está elegido por tener lenguaje limpio y sin contenido sexual; en podcasts, sáltate los episodios marcados «E» (explícito).</p>
+    <h3>Recomendado para tu nivel ahora (${esc(lvl)})</h3>
+    <ul class="clean extra">${picks.map(item).join("")}</ul>
+    <p class="muted">Cambia según tus evaluaciones: cuando subas de nivel, aquí aparecerá algo más exigente.</p>
+    <p>Esta semana: <strong>${weekFree()} min</strong> ·
+      <button class="secondary" data-free="15">+15 min hoy</button> <button class="secondary" data-free="30">+30 min hoy</button></p>
+    <details><summary>Ver todas las opciones</summary><ul class="clean extra">${sorted.map(item).join("")}</ul></details>
+  </section>`;
+}
+function reminderHTML() {
+  const r = S.reminder || {};
+  return `<section class="card">
+    <h2>Recordatorio diario</h2>
+    <p class="muted">Un aviso del Mac a tu hora si aún no has hecho la sesión del día. Con el recordatorio activo, cerrar la ventana deja B2 Coach en segundo plano; ⌘Q la cierra del todo.</p>
+    <div class="row">
+      <label class="row"><input type="checkbox" id="rem-on" ${r.on ? "checked" : ""}> Avisarme a las</label>
+      <input type="time" id="rem-time" value="${esc(r.time || "19:00")}" style="width:auto">
+    </div>
+    <label class="row" style="margin-top:8px"><input type="checkbox" id="rem-login" ${r.atLogin ? "checked" : ""} ${r.on ? "" : "disabled"}> Abrir B2 Coach en segundo plano al encender el Mac (para que el aviso llegue aunque no la abras)</label>
+    <p class="status" id="rem-st" role="status"></p>
+  </section>`;
+}
+
+let planTab = "weeks"; // pestaña abierta en Plan: weeks | progress | week
+function plan(el) {
+  const w = WEEKS[selWeek];
+  const avg = S.sessions.slice(-3);
+  const TABS = [["weeks", "Plan de 12 semanas"], ["progress", "Progreso"], ["week", `Semana ${selWeek + 1}`]];
+  const panel = (id) => `role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}" tabindex="0" ${planTab === id ? "" : "hidden"}`;
+  el.innerHTML = `
+    ${todayHTML()}
+    <div class="tabs" role="tablist" aria-label="Plan">${TABS.map(([id, label]) =>
+      `<button role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${planTab === id}" tabindex="${planTab === id ? 0 : -1}" data-tab="${id}">${esc(label)}</button>`).join("")}</div>
+    <section class="card" ${panel("weeks")}>
+      <h2>Tu plan de 12 semanas</h2>
+      <p class="muted">Semana ${currentWeek() + 1} de 12 · ${dailyMin()} minutos al día: ${daily().map((t) => `${t.label} ${t.min}′`).join(" · ")}.</p>
+      ${S.placement ? `<p>Test de nivel (${esc(S.placement.date)}): <strong>${esc(S.placement.overall_cefr)}</strong> → empezaste en la semana ${off() + 1}.</p>`
+        : `<p><button class="primary" id="gotest">Haz el test de nivel (10 min)</button> <span class="muted">para empezar en la semana que te corresponde.</span></p>`}
+      ${avg.length ? `<p>Últimas evaluaciones orales: ${avg.map((s) => `<strong>${esc(s.cefr)}</strong> (${s.score})`).join(", ")}</p>` : ""}
+      <div class="weeks">${WEEKS.map((wk, i) => `
+        <button class="week" data-w="${i}" aria-pressed="${i === selWeek}">
+          <strong>Semana ${i + 1}</strong><br><span class="muted">${esc(wk.theme)}</span>
+          <div class="bar" aria-hidden="true"><span style="width:${weekProgress(i)}%"></span></div>
+          <span class="visually-hidden" style="position:absolute;left:-9999px">${weekProgress(i)}% hecho</span>
+        </button>`).join("")}</div>
+      <p class="muted" style="margin-top:12px">Pulsa una semana para ver su contenido y su registro diario.</p>
+    </section>
+    <div ${panel("progress")}>${progressHTML()}</div>
+    <section class="card" ${panel("week")}>
+      <h2>Semana ${selWeek + 1}: ${esc(w.theme)}</h2>
+      <p><strong>Gramática:</strong> <span lang="en">${esc(w.grammar)}</span> · <strong>Nivel objetivo:</strong> ${w.level}</p>
+      <p><strong>Role-plays:</strong></p><ul class="clean">${w.scenarios.map((s) => `<li lang="en">${esc(s)}</li>`).join("")}</ul>
+      <p><strong>Escucha:</strong> <span lang="en">${esc(w.listen)}</span></p>
+      <h3>Registro diario</h3>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Tarea</th>${[1,2,3,4,5,6,7].map((d) => `<th scope="col">D${d}</th>`).join("")}</tr></thead><tbody>
+      ${DAILY.map((t) => `<tr><th scope="row">${t.label}</th>${[0,1,2,3,4,5,6].map((d) => {
+        const k = `d${(selWeek - off()) * 7 + d}`;
+        return `<td><input type="checkbox" data-k="${k}" data-t="${t.id}" ${S.days[k]?.[t.id] ? "checked" : ""} aria-label="${t.label}, día ${d + 1}"></td>`;
+      }).join("")}</tr>`).join("")}
+      </tbody></table></div>
+    </section>`;
+  $("#gotest")?.addEventListener("click", () => go("test"));
+  const wireToday = () => {
+    el.querySelectorAll("#today [data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
+    el.querySelector("#today [data-go-free]")?.addEventListener("click", (e) => { e.preventDefault(); go("free"); });
+    el.querySelectorAll("#today [data-min]").forEach((b) => b.onclick = () => { S.minutes = +b.dataset.min; save(); plan(el); $("#today [data-min='" + S.minutes + "']")?.focus(); });
+  };
+  wireToday();
+  wireProgress(el);
+  el.querySelectorAll(".week").forEach((b) => b.onclick = () => { selWeek = +b.dataset.w; planTab = "week"; plan(el); $("#tab-week").focus(); });
+  // pestañas accesibles: clic o flechas ← →
+  const tabs = [...el.querySelectorAll("[role=tab]")];
+  const pick = (t) => {
+    planTab = t.dataset.tab;
+    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $("#tp-" + x.dataset.tab).hidden = !on; });
+    t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
+      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
+    };
+  });
+  el.querySelectorAll("input[type=checkbox]").forEach((c) => c.onchange = () => {
+    S.days[c.dataset.k] = { ...(S.days[c.dataset.k] || {}) };
+    if (c.checked) S.days[c.dataset.k][c.dataset.t] = true; else delete S.days[c.dataset.k][c.dataset.t];
+    save(); $("#today").outerHTML = todayHTML(); wireToday();
+  });
+}
+
+
+// ---------- Tiempo libre (pestaña propia) ----------
+function free(el) {
+  el.innerHTML = freeHTML();
+  el.querySelectorAll("[data-free]").forEach((b) => b.onclick = () => {
+    S.free = { ...(S.free || {}), [dayKey()]: (S.free?.[dayKey()] || 0) + +b.dataset.free }; save();
+    free(el); $(`#free [data-free="${b.dataset.free}"]`)?.focus();
+  });
+}
+
+// ---------- Ajustes: inicio, voz, recordatorio y copia de seguridad ----------
+function settings(el) {
+  el.innerHTML = `
+    <section class="card">
+      <h2>Perfil</h2>
+      <p class="muted">Cada persona que use este Mac tiene su propio plan, progreso y copias. Se cambia desde la barra lateral.</p>
+      <form id="prof" class="stack">
+        <label>Nombre <input type="text" id="p-name" maxlength="30" value="${esc(ME.name)}" required></label>
+        <label>${ME.hasPin ? "Nuevo PIN (déjalo vacío para no cambiarlo)" : "PIN (opcional, 4 a 8 números)"}
+          <input type="password" id="p-pin" inputmode="numeric" pattern="\\d{4,8}" maxlength="8" autocomplete="new-password"></label>
+        ${ME.hasPin ? `<label class="row"><input type="checkbox" id="p-nopin"> Quitar el PIN</label>` : ""}
+        <div class="row"><button class="primary" type="submit">Guardar perfil</button><button class="secondary" type="button" id="p-out">Cerrar sesión</button></div>
+        <p class="status" id="p-st" role="status"></p>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Ajustes</h2>
+      <p class="muted">Fecha de inicio del plan y voz que leerá el inglés.</p>
+      <label>Fecha de inicio <input type="date" id="start" value="${S.start}"></label>
+      <p><label>Voz inglesa <select id="voice">${CFG.tts
+        ? CFG.voices.map((v) => `<option value="${v}" ${v === S.voice ? "selected" : ""}>${VOICE_INFO[v] || v} (americana)</option>`).join("")
+        : `<option value="">Automática</option>${voices().map((v) => `<option ${v.name === S.voice ? "selected" : ""}>${esc(v.name)}</option>`).join("")}`}</select></label></p>
+      <button class="secondary" id="test">Probar voz</button>
+    </section>
+    ${reminderHTML()}
+    <section class="card">
+      <h2>Copia de seguridad</h2>
+      <p class="muted">Tu progreso se guarda solo en una base de datos de tu Mac, con una copia automática por día (90 días). Exporta un archivo de vez en cuando para guardarlo fuera, por ejemplo en iCloud Drive.</p>
+      <div class="row">
+        <button class="secondary" id="export">Exportar progreso</button>
+        <button class="secondary" id="import">Importar progreso…</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+      <p style="margin-top:12px"><label for="bk">Volver a una copia automática</label></p>
+      <div class="row"><select id="bk" style="flex:1;min-width:200px"><option value="">Cargando…</option></select>
+        <button class="secondary" id="restore">Restaurar</button></div>
+      <p class="status" id="bk-st" role="status"></p>
+    </section>`;
+  $("#p-out").onclick = logout;
+  $("#prof").onsubmit = async (e) => {
+    e.preventDefault();
+    const st = $("#p-st"), pin = $("#p-pin").value, body = { name: $("#p-name").value };
+    if ($("#p-nopin")?.checked) body.pin = ""; else if (pin) body.pin = pin;
+    try {
+      const P = await post("/api/profiles/update", body);
+      Object.assign(ME, P.profiles.find((p) => p.id === ME.id)); sideStats();
+      st.className = "status good"; st.textContent = "Perfil guardado.";
+      $("#p-pin").value = "";
+    } catch (err) { st.className = "status error"; st.textContent = err.message; }
+  };
+  $("#start").onchange = (e) => { S.start = e.target.value || today(); save(); selWeek = currentWeek(); };
+  $("#voice").onchange = (e) => { S.voice = e.target.value; save(); };
+  $("#test").onclick = () => speak("Hi! Let's get you to B2 in twelve weeks.");
+  const remSave = (msg) => {
+    S.reminder = { on: $("#rem-on").checked, time: $("#rem-time").value || "19:00", atLogin: $("#rem-on").checked && $("#rem-login").checked };
+    $("#rem-login").disabled = !S.reminder.on; save();
+    const st = $("#rem-st"); st.className = "status good";
+    st.textContent = S.reminder.on ? `Listo: te aviso cada día a las ${S.reminder.time} si no has terminado.${msg || ""}` : "Recordatorio desactivado.";
+  };
+  $("#rem-on").onchange = () => {
+    // la primera vez macOS pide permiso para notificaciones
+    if ($("#rem-on").checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    remSave(" Si no llega, actívalo en Ajustes del Sistema → Notificaciones → B2 Coach.");
+  };
+  $("#rem-time").onchange = () => remSave();
+  $("#rem-login").onchange = () => remSave();
+  const bkSt = $("#bk-st"), sel = $("#bk");
+  post("/api/backups", {}).then(({ backups }) => {
+    sel.innerHTML = backups.length ? backups.map((b) => `<option value="${esc(b.day)}">${esc(b.day)} · ${new Date(b.updated_at).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}</option>`).join("") : `<option value="">Aún no hay copias</option>`;
+  }).catch(() => { sel.innerHTML = `<option value="">No disponible</option>`; });
+  $("#export").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: "b2coach", version: 1, exported_at: new Date().toISOString(), state: S }, null, 2)], { type: "application/json" }));
+    a.download = `b2coach-progreso-${today()}.json`; a.click(); URL.revokeObjectURL(a.href);
+    bkSt.className = "status good"; bkSt.textContent = "Archivo exportado.";
+  };
+  $("#import").onclick = () => $("#import-file").click();
+  $("#import-file").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text()), next = d.state || d;
+      if (!next.days || !Array.isArray(next.deck) || typeof next.start !== "string") throw new Error("Ese archivo no es un progreso de B2 Coach.");
+      if (!confirm(`Esto reemplaza tu progreso actual por el del archivo (${Object.keys(next.days).length} días, ${next.deck.length} tarjetas). Tu progreso actual queda guardado en las copias como «antes de reemplazar». ¿Continuar?`)) return;
+      await replaceState(next);
+    } catch (err) { bkSt.className = "status error"; bkSt.textContent = err.message; }
+    e.target.value = "";
+  };
+  $("#restore").onclick = async () => {
+    if (!sel.value) return;
+    if (!confirm(`¿Volver al progreso de ${sel.value}? Tu progreso actual queda guardado en las copias como «antes de reemplazar».`)) return;
+    try { await replaceState((await post("/api/backups/restore", { day: sel.value })).state); }
+    catch (err) { bkSt.className = "status error"; bkSt.textContent = err.message; }
+  };
+}
+
+// ---------- progreso: media semanal de cada habilidad (0-100) ----------
+const SERIES = [
+  { label: "Habla", log: () => S.sessions, val: (e) => e.score, color: "var(--s1)" },
+  { label: "Escucha", log: () => S.listenLog, val: (e) => e.pct, color: "var(--s2)" },
+  { label: "Pronunciación", log: () => S.pronLog, val: (e) => e.score, color: "var(--s3)" },
+];
+function weekly() {
+  return SERIES.map((sr) => {
+    const by = Array.from({ length: 12 }, () => []);
+    sr.log().forEach((e) => e.week >= 1 && e.week <= 12 && by[e.week - 1].push(sr.val(e)));
+    return { ...sr, pts: by.map((v) => (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null)), n: by.map((v) => v.length) };
+  });
+}
+const cefrByWeek = () => Array.from({ length: 12 }, (_, i) => S.sessions.filter((e) => e.week === i + 1).at(-1)?.cefr || "");
+const CH = { w: 640, h: 250, l: 34, r: 112, t: 12, b: 46 };
+const cx = (i) => CH.l + (i * (CH.w - CH.l - CH.r)) / 11;
+const cy = (v) => CH.t + ((100 - v) * (CH.h - CH.t - CH.b)) / 100;
+
+function progressHTML() {
+  const data = weekly(), cefr = cefrByWeek();
+  if (!data.some((d) => d.pts.some((v) => v != null))) return `<section class="card"><h2>Tu progreso</h2>
+    <p class="muted">Aún no hay datos. Cada conversación evaluada, cada escucha respondida y cada intento de pronunciación suman un punto aquí, semana a semana.</p></section>`;
+  const lines = data.map((d) => {
+    let path = "", prev = false;
+    d.pts.forEach((v, i) => { if (v == null) { prev = false; return; } path += `${prev ? "L" : "M"}${cx(i).toFixed(1)},${cy(v).toFixed(1)}`; prev = true; });
+    const dots = d.pts.map((v, i) => (v == null ? "" : `<circle cx="${cx(i)}" cy="${cy(v)}" r="4" fill="${d.color}" stroke="var(--card)" stroke-width="2"/>`)).join("");
+    return `<path d="${path}" fill="none" stroke="${d.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${dots}`;
+  }).join("");
+  // etiqueta directa al final de cada serie, separadas al menos 14px
+  const ends = data.map((d) => { const i = d.pts.findLastIndex((v) => v != null); return i < 0 ? null : { d, i, v: d.pts[i], y: cy(d.pts[i]) }; }).filter(Boolean).sort((a, b) => a.y - b.y);
+  ends.forEach((e, k) => { if (k && e.y - ends[k - 1].y < 14) e.y = ends[k - 1].y + 14; });
+  const labels = ends.map((e) => `<line x1="${cx(e.i) + 8}" y1="${e.y}" x2="${cx(e.i) + 18}" y2="${e.y}" stroke="${e.d.color}" stroke-width="2"/><text x="${cx(e.i) + 22}" y="${e.y + 4}" class="ch-lab">${e.d.label} ${e.v}</text>`).join("");
+  const grid = [0, 25, 50, 75, 100].map((v) => `<line x1="${CH.l}" x2="${CH.w - CH.r}" y1="${cy(v)}" y2="${cy(v)}" class="ch-grid"/><text x="${CH.l - 6}" y="${cy(v) + 4}" text-anchor="end" class="ch-ax">${v}</text>`).join("");
+  const xs = Array.from({ length: 12 }, (_, i) => `<text x="${cx(i)}" y="${CH.h - CH.b + 16}" text-anchor="middle" class="ch-ax${i === currentWeek() ? " ch-now" : ""}">S${i + 1}</text>
+    <text x="${cx(i)}" y="${CH.h - CH.b + 32}" text-anchor="middle" class="ch-cefr">${esc(cefr[i])}</text>`).join("");
+  const hits = Array.from({ length: 12 }, (_, i) => `<rect class="ch-hit" data-w="${i}" x="${cx(i) - 20}" y="${CH.t}" width="40" height="${CH.h - CH.t - CH.b}"/>`).join("");
+  return `<section class="card" id="progress">
+    <h2>Tu progreso</h2>
+    <p class="muted">Media semanal de 0 a 100. Bajo cada semana, el nivel oral estimado en tu última conversación.</p>
+    <div class="ch-legend">${data.map((d) => `<span><i style="background:${d.color}"></i>${d.label}</span>`).join("")}</div>
+    <div class="ch-wrap">
+      <svg viewBox="0 0 ${CH.w} ${CH.h}" role="img" aria-label="Progreso semanal en habla, escucha y pronunciación. Los datos están en la tabla de abajo.">
+        ${grid}<line id="ch-cross" class="ch-cross" y1="${CH.t}" y2="${CH.h - CH.b}" visibility="hidden"/>${lines}${labels}${xs}${hits}
+      </svg>
+      <div class="ch-tip" id="ch-tip" hidden></div>
+    </div>
+    <details><summary>Ver como tabla</summary>
+      <table><thead><tr><th scope="col">Semana</th>${data.map((d) => `<th scope="col">${d.label}</th>`).join("")}<th scope="col">Nivel oral</th></tr></thead><tbody>
+      ${Array.from({ length: 12 }, (_, i) => `<tr><th scope="row">${i + 1}</th>${data.map((d) => `<td>${d.pts[i] ?? "—"}</td>`).join("")}<td>${esc(cefr[i]) || "—"}</td></tr>`).join("")}
+      </tbody></table></details>
+  </section>`;
+}
+function wireProgress(el) {
+  const box = el.querySelector("#progress .ch-wrap"); if (!box) return;
+  const tip = box.querySelector("#ch-tip"), cross = box.querySelector("#ch-cross"), svg = box.querySelector("svg");
+  const data = weekly(), cefr = cefrByWeek();
+  const show = (i) => {
+    cross.setAttribute("x1", cx(i)); cross.setAttribute("x2", cx(i)); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<strong>Semana ${i + 1}${cefr[i] ? ` · ${esc(cefr[i])}` : ""}</strong>${data.map((d) => `<div><i style="background:${d.color}"></i>${d.label}<b>${d.pts[i] ?? "—"}</b>${d.n[i] > 1 ? `<small> (${d.n[i]} prácticas)</small>` : ""}</div>`).join("")}`;
+    tip.hidden = false;
+    const scale = svg.getBoundingClientRect().width / CH.w, x = cx(i) * scale;
+    // al lado de la línea guía, nunca encima de los puntos de esa semana
+    tip.style.left = `${x + 14 + tip.offsetWidth <= box.clientWidth ? x + 14 : Math.max(0, x - 14 - tip.offsetWidth)}px`;
+  };
+  const hide = () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); };
+  box.querySelectorAll(".ch-hit").forEach((r) => { r.onmouseenter = () => show(+r.dataset.w); r.ontouchstart = () => show(+r.dataset.w); });
+  svg.onmouseleave = hide;
+}
+
+function talk(el) {
+  const w = WEEKS[selWeek];
+  let history = [], scenario = "";
+  el.innerHTML = `
+    <section class="card">
+      <h2>Conversación · semana ${selWeek + 1}</h2>
+      <label for="scn">Escenario</label>
+      <select id="scn">${w.scenarios.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="__custom">Otro (escríbelo)…</option></select>
+      <input type="text" id="custom" placeholder="Describe la situación en inglés o español" hidden>
+      <div class="row" style="margin-top:8px"><button class="primary" id="begin">Empezar</button>
+      <label class="row"><input type="checkbox" id="autoplay" checked> Leer en voz alta las respuestas</label></div>
+      <p class="muted">Consejo: dentro de la conversación pulsa <strong>Conversación por voz</strong> para hablar sin tocar nada, como en una llamada.</p>
+    </section>
+    <section class="card" id="room" hidden>
+      <div class="chat" id="chat" role="log" aria-label="Conversación" lang="en"></div>
+      <div class="row" style="margin:8px 0">
+        <button class="primary" id="hands" aria-pressed="false">${ICON.headphones} Conversación por voz</button>
+        <button class="secondary" id="done" hidden>Ya terminé de hablar</button>
+        <div class="meter" id="meter" hidden aria-hidden="true"><span></span></div>
+      </div>
+      <p class="status muted" id="st" role="status"></p>
+      <div class="row" id="manual">
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button>
+        <div style="flex:1;min-width:200px"><label for="say" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="say" rows="2" lang="en"></textarea></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="send">Enviar</button>
+        <button class="secondary" id="end">Evaluar conversación</button>
+      </div>
+    </section>
+    <section class="card" id="fb" hidden></section>`;
+  const st = $("#st"), chat = $("#chat"), say = $("#say");
+  $("#scn").onchange = (e) => { $("#custom").hidden = e.target.value !== "__custom"; };
+  const render = () => {
+    chat.innerHTML = history.map((m, i) => `<div class="msg ${m.role}">${esc(m.content)}${m.role === "assistant" ? ` <button class="secondary" data-i="${i}" aria-label="Escuchar este mensaje" style="min-height:32px;padding:2px 8px">▶</button>` : ""}</div>`).join("");
+    chat.querySelectorAll("button[data-i]").forEach((b) => b.onclick = () => speak(history[b.dataset.i].content));
+    chat.scrollTop = chat.scrollHeight;
+  };
+  let thinking = false, handsFree = false;
+  async function turn(forceVoice) {
+    thinking = true;
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Pensando…`;
+    $("#send").disabled = true;
+    let ok = true;
+    try {
+      const { reply } = await api("/api/chat", { scenario, level: w.level, history });
+      history.push({ role: "assistant", content: reply }); render();
+      st.textContent = forceVoice ? "Hablando…" : "";
+      if (forceVoice || $("#autoplay").checked) await speak(reply);
+    } catch (e) { ok = false; st.className = "status error"; st.textContent = e.message; }
+    $("#send").disabled = false;
+    thinking = false;
+    return ok;
+  }
+
+  // manos libres: escucha → detecta la pausa → transcribe → responde en voz alta → vuelve a escuchar
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const meter = $("#meter"), hands = $("#hands"), done = $("#done");
+  function setHands(on) {
+    handsFree = on;
+    hands.setAttribute("aria-pressed", String(on));
+    hands.innerHTML = on ? "■ Salir de la conversación por voz" : `${ICON.headphones} Conversación por voz`;
+    hands.className = on ? "secondary" : "primary";
+    $("#manual").hidden = on; $("#send").hidden = on;
+    if (!on) { done.hidden = true; meter.hidden = true; listenOnce.cancel?.(); stopAudio(); }
+  }
+  async function handsLoop() {
+    if (!SR && !CFG.transcribe) { st.className = "status error"; st.textContent = "La conversación por voz necesita GEMINI_API_KEY en .env."; return setHands(false); }
+    let misses = 0;
+    while (handsFree) {
+      while (thinking && handsFree) await sleep(200);
+      if (!handsFree) break;
+      st.className = "status muted";
+      st.innerHTML = `<span class="rec-dot" aria-hidden="true"></span>Te escucho… habla y haz una pausa de 2 segundos al terminar`;
+      done.hidden = false; meter.hidden = false;
+      const processing = (ph) => {
+        if (ph !== "processing") return;
+        done.hidden = true; meter.hidden = true;
+        st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Transcribiendo…`;
+      };
+      let text;
+      try {
+        text = SR ? await listenOnce((x) => (say.value = x), processing)
+          : await recordAndTranscribe(processing, { autoStop: true, onLevel: (v) => (meter.firstElementChild.style.width = `${Math.round(v * 100)}%`) });
+      } catch (e) {
+        done.hidden = true; meter.hidden = true;
+        if (!handsFree || e.cancelled) break;
+        if ((e.silent || /No se oyó/.test(e.message)) && ++misses < 2) { st.textContent = "No te oí. Te escucho otra vez…"; await sleep(800); continue; }
+        st.className = "status error"; st.textContent = e.silent ? "No te oí. Pulsa «Conversación por voz» cuando quieras seguir." : e.message;
+        setHands(false); break;
+      }
+      done.hidden = true; meter.hidden = true;
+      if (!handsFree) break;
+      misses = 0;
+      if (!text?.trim()) continue;
+      history.push({ role: "user", content: text.trim() }); say.value = ""; render();
+      if (!(await turn(true))) { setHands(false); break; }
+    }
+  }
+  hands.onclick = () => { if (handsFree) return setHands(false); setHands(true); handsLoop(); };
+  done.onclick = () => listenOnce.stop?.();
+  $("#begin").onclick = () => {
+    scenario = $("#scn").value === "__custom" ? $("#custom").value.trim() : $("#scn").value;
+    if (!scenario) return $("#custom").focus();
+    history = []; render(); $("#room").hidden = false; $("#fb").hidden = true; turn();
+  };
+  $("#send").onclick = () => {
+    const t = say.value.trim(); if (!t) return say.focus();
+    history.push({ role: "user", content: t }); say.value = ""; render(); turn();
+  };
+  $("#mic").onclick = async (e) => {
+    const t = await micFlow(e.currentTarget, st, { onInterim: (x) => (say.value = x), lock: [$("#send"), $("#end")] });
+    if (t) { say.value = t; st.className = "status good"; st.textContent = "Listo. Revisa el texto y pulsa Enviar."; say.focus(); }
+  };
+  $("#end").onclick = async () => {
+    if (handsFree) setHands(false);
+    if (history.filter((m) => m.role === "user").length < 2) { st.className = "status error"; st.textContent = "Di al menos dos frases antes de evaluar."; return; }
+    const fb = $("#fb"); fb.hidden = false; fb.innerHTML = `<p role="status"><span class="spinner" aria-hidden="true"></span>Evaluando tu conversación…</p>`;
+    $("#end").disabled = true; fb.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      const r = await api("/api/feedback", { scenario, history });
+      r.corrections.forEach((c) => addCard(c.original, c.corrected, c.explanation_es));
+      r.upgrades.forEach((u) => addCard(u.basic, u.b2, "Versión más natural (B2)"));
+      S.sessions.push({ date: today(), week: selWeek + 1, score: r.score, cefr: r.cefr_estimate });
+      markDone("talk"); save();
+      fb.innerHTML = `
+        <h2>Evaluación</h2>
+        <div class="ring-row">${ring(r.score, "Habla")}<div><p><span class="score">${esc(r.cefr_estimate)}</span> <span class="muted">nivel estimado</span></p>
+        <p>${esc(r.summary_es)}</p></div></div>
+        ${r.corrections.length ? `<h3>Correcciones</h3><ul class="clean">${r.corrections.map((c) => `<li><s lang="en">${esc(c.original)}</s> → <strong lang="en">${esc(c.corrected)}</strong><br><span class="muted">${esc(c.explanation_es)}</span></li>`).join("")}</ul>` : ""}
+        ${r.upgrades.length ? `<h3>Suena más B2</h3><ul class="clean">${r.upgrades.map((u) => `<li lang="en">${esc(u.basic)} → <strong>${esc(u.b2)}</strong></li>`).join("")}</ul>` : ""}
+        <h3>Próximo foco</h3><p>${esc(r.next_focus_es)}</p>
+        <p class="muted">Se añadieron ${r.corrections.length + r.upgrades.length} tarjetas a Repaso.</p>
+        <h3>¿Y ahora?</h3>
+        <p class="muted">La conversación no se cierra: puedes seguirla aplicando estas correcciones y volver a evaluarla, o empezar otra.</p>
+        <div class="row">
+          <button class="primary" id="again">Seguir esta conversación</button>
+          <button class="secondary" id="fresh">Empezar otra conversación</button>
+        </div>`;
+      $("#again").onclick = () => { $("#room").scrollIntoView({ behavior: "smooth", block: "end" }); say.focus(); };
+      $("#fresh").onclick = () => { $("#fb").hidden = true; $("#room").hidden = true; history = []; el.scrollIntoView({ behavior: "smooth" }); $("#scn").focus(); };
+      announce("Evaluación lista");
+      fb.querySelector("h2").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { fb.innerHTML = `<p class="error">${esc(e.message)}</p><p class="muted">Tu conversación sigue aquí; pulsa «Evaluar conversación» para reintentar.</p>`; }
+    $("#end").disabled = false;
+  };
+}
+
+function listen(el) {
+  const w = WEEKS[selWeek];
+  el.innerHTML = `
+    <section class="card">
+      <h2>Escucha · semana ${selWeek + 1}</h2>
+      <p class="muted">Escucha sin leer, responde y luego haz el dictado. Tema: <span lang="en">${esc(w.listen)}</span>.</p>
+      <button class="primary" id="gen">Generar audio nuevo</button>
+      <p class="status" id="st" role="status"></p>
+    </section>
+    <section class="card">
+      <h2>Con audio real</h2>
+      <p class="muted">Elige un vídeo o podcast americano que te guste, copia su transcripción (en YouTube: «…» → «Mostrar transcripción») y pégala aquí. La app hace preguntas, dictado y reducciones sobre ese fragmento, y tú lo escuchas en el original.</p>
+      <label for="src-link">Enlace (opcional)</label>
+      <input type="text" id="src-link" placeholder="https://www.youtube.com/watch?v=…">
+      <label for="src-text" style="display:block;margin-top:8px">Transcripción</label>
+      <textarea id="src-text" rows="5" lang="en" placeholder="Pega aquí la transcripción en inglés"></textarea>
+      <button class="primary" id="gen-real" style="margin-top:8px">Crear ejercicio con este audio</button>
+      <p class="status" id="st-real" role="status"></p>
+    </section>
+    <div id="ex"></div>`;
+  $("#gen").onclick = async () => {
+    const st = $("#st"); st.className = "status muted"; st.textContent = "Preparando el ejercicio…"; $("#gen").disabled = true;
+    try { renderEx(await api("/api/listening", { topic: w.listen, grammar: w.grammar, level: w.level })); st.textContent = ""; }
+    catch (e) { st.className = "status error"; st.textContent = e.message; }
+    $("#gen").disabled = false;
+  };
+  $("#gen-real").onclick = async () => {
+    const st = $("#st-real"), source = $("#src-text").value.trim(), link = $("#src-link").value.trim();
+    if (source.split(/\s+/).length < 40) { st.className = "status error"; st.textContent = "Pega una transcripción más larga (al menos unas 40 palabras)."; return $("#src-text").focus(); }
+    if (link && !/^https?:\/\//.test(link)) { st.className = "status error"; st.textContent = "El enlace debe empezar por https://"; return $("#src-link").focus(); }
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio…`; $("#gen-real").disabled = true;
+    try { renderEx(await api("/api/listening", { source, level: w.level }), link || true); st.textContent = ""; }
+    catch (e) { st.className = "status error"; st.textContent = e.message; }
+    $("#gen-real").disabled = false;
+  };
+  // real: true (o el enlace) si el texto viene de audio auténtico
+  function renderEx(x, real) {
+    let correct = 0, answered = 0;
+    $("#ex").innerHTML = `
+      <section class="card">
+        <h2 lang="en">${esc(x.title)}</h2>
+        ${real ? `<p>Escucha este fragmento en el audio original${typeof real === "string" ? ` — <a href="${esc(real)}" target="_blank" rel="noopener">abrir ▶</a>` : ""}. Si no lo encuentras, puedes oírlo con la voz de la app:</p>` : ""}
+        <div class="row">
+          <button class="secondary" data-rate="0.8">▶ Lento</button>
+          <button class="primary" data-rate="1">▶ Velocidad nativa</button>
+          <button class="secondary" data-rate="1.2">▶ Más rápido (reto)</button>
+          <button class="secondary" id="stop">■ Parar</button>
+        </div>
+        <h3>Preguntas</h3>
+        ${x.questions.map((q, i) => `<fieldset class="card" style="margin:8px 0"><legend lang="en">${i + 1}. ${esc(q.question)}</legend>
+          ${q.options.map((o, j) => `<button class="secondary opt" data-q="${i}" data-o="${j}" lang="en">${esc(o)}</button>`).join("")}</fieldset>`).join("")}
+        <p id="qscore" role="status"></p>
+        <h3>Dictado</h3>
+        ${x.dictation.map((d, i) => `<div style="margin:8px 0"><div class="row"><button class="secondary" data-d="${i}" aria-label="Escuchar frase ${i + 1}">▶ Frase ${i + 1}</button></div>
+          <input type="text" data-di="${i}" lang="en" aria-label="Escribe la frase ${i + 1}"><p data-dr="${i}"></p></div>`).join("")}
+        <button class="secondary" id="check">Corregir dictado</button>
+        ${x.reductions?.length ? `<details style="margin-top:12px"><summary>Cómo suena de verdad (después de escuchar)</summary>
+          <p class="muted">Los americanos unen y acortan palabras. Escucha cada trozo y compáralo con la forma escrita.</p>
+          <ul class="clean">${x.reductions.map((r, i) => `<li><button class="secondary" data-red="${i}" aria-label="Escuchar ${esc(r.heard)}">▶</button>
+            <strong lang="en">${esc(r.heard)}</strong> = <span lang="en">${esc(r.full)}</span><br><span class="muted">${esc(r.tip_es)}</span></li>`).join("")}</ul></details>` : ""}
+        <details style="margin-top:12px"><summary>Ver transcripción y vocabulario</summary>
+          <p lang="en" style="white-space:pre-line">${esc(x.passage)}</p>
+          <ul class="clean">${x.vocab.map((v) => `<li><strong lang="en">${esc(v.term)}</strong> — ${esc(v.meaning_es)}</li>`).join("")}</ul>
+        </details>
+      </section>`;
+    const ex = $("#ex");
+    // dos hablantes distintos (hombre/mujer al azar) en cada ejercicio: el oído se acostumbra a muchas voces
+    const pool = CFG.listenVoices || CFG.voices || [];
+    const pick = (pre) => { const c = pool.filter((v) => v.startsWith(pre)); return c[Math.floor(Math.random() * c.length)]; };
+    const pair = Math.random() < 0.5 ? [pick("af_"), pick("am_")] : [pick("am_"), pick("af_")];
+    prefetch(pair, x.passage); // la voz local es gratis: se prepara el audio mientras lees las preguntas
+    ex.querySelectorAll("[data-rate]").forEach((b) => b.onclick = () => speak(x.passage, +b.dataset.rate, pair));
+    $("#stop").onclick = stopAudio;
+    ex.querySelectorAll("[data-red]").forEach((b) => b.onclick = () => speak(x.reductions[b.dataset.red].heard, 1, pair));
+    ex.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+      const q = x.questions[b.dataset.q];
+      const group = ex.querySelectorAll(`.opt[data-q="${b.dataset.q}"]`);
+      if ([...group].some((g) => g.disabled)) return;
+      group.forEach((g) => { g.disabled = true; if (+g.dataset.o === q.answer_index) g.classList.add("correct"); });
+      answered++;
+      if (+b.dataset.o === q.answer_index) correct++; else b.classList.add("wrong");
+      $("#qscore").textContent = `${correct} de ${answered} correctas`;
+      if (answered === x.questions.length) { S.listenLog.push({ date: today(), week: selWeek + 1, pct: Math.round((100 * correct) / answered) }); save(); }
+    });
+    ex.querySelectorAll("[data-d]").forEach((b) => b.onclick = () => speak(x.dictation[b.dataset.d], 0.9));
+    $("#check").onclick = () => {
+      x.dictation.forEach((d, i) => {
+        const r = compare(d, ex.querySelector(`[data-di="${i}"]`).value);
+        ex.querySelector(`[data-dr="${i}"]`).innerHTML = `${r.pct}% · ${r.html}`;
+        if (r.pct < 80) addCard(`🎧 ${d}`, d, "Frase de dictado que costó");
+      });
+      x.vocab.forEach((v) => addCard(v.term, v.meaning_es, "Vocabulario de escucha"));
+      markDone("listen"); save(); announce("Dictado corregido");
+    };
+  }
+}
+
+function shadow(el) {
+  const w = WEEKS[selWeek];
+  const pool = [...w.shadow, ...S.deck.filter((c) => !["Vocabulario de escucha", "Pronunciación"].includes(c.note)).slice(-5).map((c) => c.back.replace(/^🎧 /, ""))];
+  let attempts = 0;
+  el.innerHTML = `
+    <section class="card">
+      <h2>Pronunciación (shadowing) · semana ${selWeek + 1}</h2>
+      <p class="muted">Escucha la frase, repítela imitando ritmo y entonación, y pulsa ■ al terminar. ${CFG.pronounce
+        ? "La IA escucha tu audio y te dice qué palabras y sonidos corregir, comparando con un hablante americano."
+        : "Sin GEMINI_API_KEY solo se comprueba qué palabras se reconocieron."}</p>
+      <details class="say-key"><summary>Cómo leer la pronunciación</summary>
+        <p class="muted">Debajo de cada frase está cómo suena en inglés americano, escrito para leerlo en español. La tilde marca la sílaba fuerte. Lo que no existe en español:</p>
+        <ul class="clean muted">
+          <li><strong>th</strong> = lengua entre los dientes, sin voz (<em lang="en">think</em>) · <strong>dh</strong> = igual pero con voz (<em lang="en">this</em>)</li>
+          <li><strong>sh</strong> = «shh» de silencio · <strong>zh</strong> = como la «y» argentina (<em lang="en">usually</em>)</li>
+          <li><strong>j</strong> = aire suave, como una «j» muy floja · <strong>z</strong> = «s» que zumba · <strong>v</strong> = labio de abajo con los dientes</li>
+          <li><strong>r</strong> = la lengua no toca nada; entre vocales (<em lang="en">water</em> → uórer) es la «t» rápida americana</li>
+          <li><strong>e</strong> sin tilde en sílaba débil suele ser una vocal relajada, casi muda</li>
+        </ul>
+        <p class="muted">La línea pequeña es el alfabeto fonético (IPA), por si lo conoces.</p>
+      </details>
+      ${pool.map((s, i) => `<div class="card"><p lang="en" data-t="${i}">${esc(s)}</p>
+        <p class="say" data-ipa="${i}" aria-label="Pronunciación aproximada"></p>
+        <div class="row"><button class="secondary" data-p="${i}" aria-label="Escuchar frase ${i + 1}">▶ Escuchar</button>
+        <button class="secondary" data-s="${i}" aria-label="Escuchar frase ${i + 1} despacio">▶ Despacio</button>
+        <button class="primary" data-r="${i}" aria-pressed="false">${ICON.mic} Repetir</button></div><div data-o="${i}" role="status" aria-live="polite"></div></div>`).join("")}
+    </section>`;
+  pool.forEach((t, i) => post("/api/ipa", { text: t }).then((r) => {
+    const p = el.querySelector(`[data-ipa="${i}"]`);
+    if (p) p.innerHTML = `<span class="say-es">${esc(r.es)}</span><span class="say-ipa" lang="en-fonipa">/${esc(r.ipa)}/</span>`;
+  }).catch(() => {}));
+  el.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => speak(pool[b.dataset.p]));
+  el.querySelectorAll("[data-s]").forEach((b) => b.onclick = () => speak(pool[b.dataset.s], 0.7));
+  el.querySelectorAll("[data-r]").forEach((b) => b.onclick = async () => {
+    const i = b.dataset.r, out = el.querySelector(`[data-o="${i}"]`), target = pool[i];
+    // con Gemini: se evalúa el audio real; sin él, solo el texto reconocido
+    const capture = CFG.pronounce
+      ? async (_onInterim, onPhase) => api("/api/pronounce", { audio: await recordWav(onPhase), target })
+      : listenOnce;
+    const r = await micFlow(b, out, { stopHTML: "■ Terminar", capture, busyText: "Analizando tu pronunciación… puede tardar hasta un minuto" });
+    if (r == null) return;
+    if (typeof r === "string") {
+      const c = compare(target, r);
+      out.className = ""; out.innerHTML = `<strong class="${c.pct >= 85 ? "good" : "error"}">${c.pct}%</strong> · ${c.html}<br><span class="muted">Oí: “${esc(r)}”</span>`;
+    } else {
+      out.className = ""; out.innerHTML = pronunciationHTML(r);
+      S.pronLog.push({ date: today(), week: selWeek + 1, score: Math.round(r.score) });
+      out.querySelectorAll("[data-say]").forEach((x) => x.onclick = () => speak(x.dataset.say, 0.8));
+      r.words.filter((w) => !w.ok && w.issue_es).forEach((w) => addCard(`🗣 ${w.word}`, w.issue_es, "Pronunciación"));
+      save();
+    }
+    if (++attempts >= 3) markDone("shadow");
+  });
+}
+
+function pronunciationHTML(r) {
+  const bad = r.words.filter((w) => !w.ok);
+  return `
+    <div class="ring-row">${ring(r.score, "Pronunciación")}<p>${esc(r.summary_es)}</p></div>
+    <p lang="en" class="pron">${r.words.map((w) => w.ok ? `<span class="w-ok">${esc(w.word)}</span>`
+      : `<button class="w-bad" data-say="${esc(w.word)}" aria-label="${esc(w.word)}: escuchar cómo se dice">${esc(w.word)}</button>`).join(" ")}</p>
+    ${bad.length ? `<h3>Palabras a corregir</h3><ul class="clean">${bad.map((w) => `<li><button class="secondary" data-say="${esc(w.word)}" aria-label="Escuchar ${esc(w.word)}">▶</button> <strong lang="en">${esc(w.word)}</strong> — ${esc(w.issue_es)}</li>`).join("")}</ul>` : ""}
+    ${r.sounds.length ? `<h3>Sonidos a practicar</h3><ul class="clean">${r.sounds.map((x) => `<li><strong>${esc(x.sound)}</strong> como en <button class="secondary" data-say="${esc(x.example)}" lang="en">▶ ${esc(x.example)}</button><br><span class="muted">${esc(x.tip_es)}</span></li>`).join("")}</ul>` : ""}
+    <p><strong>Ritmo y entonación:</strong> ${esc(r.rhythm_es)}</p>
+    <p class="muted">Oí: “<span lang="en">${esc(r.transcript)}</span>”</p>`;
+}
+
+function review(el) {
+  const due = dueCards();
+  if (!due.length) {
+    el.innerHTML = `<section class="card"><h2>Repaso</h2><p>No hay tarjetas pendientes hoy. ${S.deck.length ? `Tienes ${S.deck.length} en total.` : "Se crean solas con tus errores de Conversación y Escucha."}</p></section>`;
+    if (S.deck.length) markDone("review");
+    return;
+  }
+  const c = due[0];
+  el.innerHTML = `
+    <section class="card">
+      <h2>Repaso · ${due.length} pendientes</h2>
+      <p class="muted">${esc(c.note)}</p>
+      <p style="font-size:20px" lang="en">${esc(c.front)}</p>
+      <p class="muted">Dilo en voz alta de forma correcta antes de mirar.</p>
+      <button class="primary" id="show">Mostrar respuesta</button>
+      <div id="back" hidden>
+        <p style="font-size:20px"><strong lang="${/[áéíóúñ¿¡]/i.test(c.back) ? "es" : "en"}">${esc(c.back)}</strong></p>
+        <div class="row"><button class="secondary" id="play" aria-label="Escuchar la respuesta">▶</button>
+        <button class="secondary" id="no">No la sabía</button><button class="primary" id="yes">La sabía</button></div>
+      </div>
+    </section>`;
+  $("#show").onclick = () => { $("#back").hidden = false; $("#show").hidden = true; $("#yes").focus(); };
+  $("#play").onclick = () => speak(c.back);
+  const grade = (ok) => {
+    c.box = ok ? Math.min(c.box + 1, BOX_DAYS.length - 1) : 0;
+    const d = new Date(); d.setDate(d.getDate() + (ok ? BOX_DAYS[c.box] : 0));
+    c.due = ok ? d.toISOString().slice(0, 10) : today();
+    if (!ok) S.deck.push(S.deck.splice(S.deck.indexOf(c), 1)[0]); // al final de la cola de hoy
+    save(); review(el);
+  };
+  $("#yes").onclick = () => grade(true);
+  $("#no").onclick = () => grade(false);
+}
+
+function test(el) {
+  const listenRes = [], speakRes = PLACEMENT_SPEAK.map((t) => ({ ...t, text: "" }));
+  let step = 0; // 0 intro, 1..8 escucha, luego habla, luego resultado
+  const L = PLACEMENT_LISTEN.length;
+  function render() {
+    if (step === 0) {
+      el.innerHTML = `<section class="card"><h2>Test de nivel</h2>
+        <p>Dos partes, unos 10 minutos: <strong>escucha</strong> (${L} audios, cada uno se puede oír 2 veces) y <strong>habla</strong> (${PLACEMENT_SPEAK.length} preguntas; intenta hablar 30–60 segundos en cada una).</p>
+        <p class="muted">Necesitas altavoces y micrófono. Si no puedes hablar ahora, también puedes escribir.</p>
+        <button class="primary" id="go">Empezar</button></section>`;
+      $("#go").onclick = () => { step = 1; render(); };
+    } else if (step <= L) {
+      const it = PLACEMENT_LISTEN[step - 1];
+      let plays = 0;
+      el.innerHTML = `<section class="card"><h2>Escucha ${step} de ${L}</h2>
+        <button class="primary" id="play">▶ Escuchar (quedan 2)</button>
+        <fieldset class="card" style="margin-top:12px"><legend lang="en">${esc(it.q)}</legend>
+        ${it.options.map((o, j) => `<button class="secondary opt" data-o="${j}" lang="en">${esc(o)}</button>`).join("")}
+        <button class="secondary opt" data-o="-1">No lo entendí</button></fieldset></section>`;
+      $("#play").onclick = async () => {
+        const b = $("#play"); b.disabled = true; plays++;
+        await speak(it.text, it.rate);
+        b.textContent = `▶ Escuchar (quedan ${2 - plays})`; b.disabled = plays >= 2;
+      };
+      el.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+        stopAudio();
+        listenRes.push({ level: it.level, ok: +b.dataset.o === it.answer });
+        step++; render();
+      });
+    } else if (step <= L + PLACEMENT_SPEAK.length) {
+      const i = step - L - 1, t = speakRes[i];
+      el.innerHTML = `<section class="card"><h2>Habla ${i + 1} de ${PLACEMENT_SPEAK.length}</h2>
+        <p style="font-size:20px" lang="en">${esc(t.prompt)}</p>
+        <div class="row"><button class="secondary" id="hear" aria-label="Escuchar la pregunta">▶</button>
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button></div>
+        <p class="status muted" id="st" role="status"></p>
+        <label for="ans" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="ans" rows="5" lang="en">${esc(t.text)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="next">${i + 1 < PLACEMENT_SPEAK.length ? "Siguiente" : "Ver mi nivel"}</button></div></section>`;
+      $("#hear").onclick = () => speak(t.prompt);
+      // el reconocimiento se corta en pausas: cada grabación se añade a lo ya dicho
+      $("#mic").onclick = async (e) => {
+        const ans = $("#ans"), before = ans.value.trim();
+        const x = await micFlow(e.currentTarget, $("#st"), { onInterim: (y) => (ans.value = `${before} ${y}`.trim()), lock: [$("#next")] });
+        if (x) { ans.value = `${before} ${x}`.trim(); $("#st").className = "status good"; $("#st").textContent = "Listo. Puedes grabar más o pulsar Siguiente."; }
+      };
+      $("#next").onclick = () => { t.text = $("#ans").value.trim(); step++; render(); };
+    } else {
+      el.innerHTML = `<section class="card"><h2>Calculando tu nivel…</h2><p class="status" id="st" role="status">Evaluando tus respuestas.</p></section>`;
+      const byLevel = {};
+      listenRes.forEach((r) => { byLevel[r.level] = byLevel[r.level] || { ok: 0, of: 0 }; byLevel[r.level].of++; if (r.ok) byLevel[r.level].ok++; });
+      const listening = { correct: listenRes.filter((r) => r.ok).length, total: listenRes.length, byLevel };
+      api("/api/placement", { listening, answers: speakRes }).then((r) => {
+        S.placement = { ...r, date: today(), listening };
+        S.start = today(); S.weekOffset = r.start_week - 1; selWeek = currentWeek(); save();
+        el.innerHTML = `<section class="card"><h2>Tu nivel: ${esc(r.overall_cefr)}</h2>
+          <p>Habla: <strong>${esc(r.speaking_cefr)}</strong> · Escucha: <strong>${listening.correct}/${listening.total}</strong></p>
+          <p>${esc(r.summary_es)}</p>
+          <h3>Puntos fuertes</h3><ul class="clean">${r.strengths_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          <h3>A trabajar</h3><ul class="clean">${r.weaknesses_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          <p>Empiezas hoy en la <strong>semana ${r.start_week}: ${esc(WEEKS[r.start_week - 1].theme)}</strong>.</p>
+          <button class="primary" id="toplan">Ir al plan</button></section>`;
+        $("#toplan").onclick = () => go("plan");
+        announce(`Nivel ${r.overall_cefr}`);
+      }).catch((e) => {
+        $("#st").className = "status error"; $("#st").textContent = e.message;
+        $("#st").insertAdjacentHTML("afterend", `<button class="primary" id="retry">Reintentar</button>`);
+        $("#retry").onclick = () => render();
+      });
+    }
+    $("#view").focus();
+  }
+  render();
+}
+
+speechSynthesis.onvoiceschanged = () => { if (location.hash === "#plan" || !location.hash) go("plan"); };
+go(views[location.hash.slice(1)] ? location.hash.slice(1) : "plan");

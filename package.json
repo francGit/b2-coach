@@ -1,0 +1,27 @@
+{
+  "name": "b2-coach",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "start": "node server.mjs",
+    "app": "electron .",
+    "pack": "electron-packager . \"B2 Coach\" --platform=darwin --arch=arm64 --out=dist --overwrite --no-asar --ignore=^/\\.env$ --ignore=^/dist --ignore=^/tts-cache --ignore=^/models --ignore=^/progress\\.db --extend-info=electron/Info.extra.plist && codesign --force --deep -s - \"dist/B2 Coach-darwin-arm64/B2 Coach.app\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.12.0",
+    "kokoro-js": "^1.2.1",
+    "phonemizer": "^1.2.1",
+    "zod": "^4.6.7"
+  },
+  "type": "module",
+  "private": "true",
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^45.4.1"
+  },
+  "main": "electron/main.mjs",
+  "productName": "B2 Coach"
+}
