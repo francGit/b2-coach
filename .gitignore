@@ -5,3 +5,4 @@ progress.db*
 tts-cache/
 models/
 public/mobile.js
+.DS_Store
