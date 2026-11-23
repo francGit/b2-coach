@@ -187,6 +187,18 @@ let player = new Audio();
 const audioCache = new Map();
 function stopAudio() { player.pause(); speechSynthesis.cancel(); window.B2_MOBILE?.stop(); }
 
+// móvil: la voz natural (Kokoro, ~90 MB) se descarga la primera vez; se muestra el avance
+if (window.B2_MOBILE) {
+  let box, last = -1;
+  window.B2_MOBILE.onVoiceProgress = ({ file, loaded, total }) => {
+    if (!/onnx/.test(file) || !total) return;
+    const p = Math.floor((100 * loaded) / total);
+    if (p === last) return; last = p;
+    box ??= Object.assign(document.body.appendChild(document.createElement("div")), { className: "toast", role: "status" });
+    box.textContent = `Descargando la voz natural (solo la primera vez): ${p} %`;
+    if (p >= 100) { setTimeout(() => box?.remove(), 2000); box = null; }
+  };
+}
 // pide (una sola vez) el audio de un texto; sirve también para precargar
 function audioUrl(text, voices) {
   const [voice, voice2] = voices || [CFG.voices.includes(S.voice) ? S.voice : CFG.voices[0]];
@@ -216,7 +228,6 @@ function toast(msg) {
 
 async function speak(text, rate = S.rate, voices) {
   stopAudio();
-  if (window.B2_MOBILE) return window.B2_MOBILE.speak(text, rate); // Android: su voz en inglés de EE. UU.
   await cfgReady;
   if (CFG.tts) {
     try {
@@ -230,8 +241,9 @@ async function speak(text, rate = S.rate, voices) {
       console.warn("Voz natural no disponible, uso la del sistema:", e.message);
       if (!speak.warned) {
         speak.warned = true;
-        toast("La voz natural falló; uso la voz del Mac.");
+        toast(window.B2_MOBILE ? "La voz natural falló; uso la de Android." : "La voz natural falló; uso la voz del Mac.");
       }
+      if (window.B2_MOBILE) return window.B2_MOBILE.speak(text, rate);
     }
   }
   return new Promise((resolve) => {
@@ -314,12 +326,13 @@ async function recordAndTranscribe(onPhase, opts) {
   return text;
 }
 
-function listenOnce(onInterim, onPhase) {
+// auto: termina sola cuando dejas de hablar (conversación manos libres); si no, escucha hasta que pulsas parar
+function listenOnce(onInterim, onPhase, { auto = false } = {}) {
   if (!SR && CFG.transcribe) return recordAndTranscribe(onPhase);
   return new Promise((resolve, reject) => {
     if (!SR) return reject(new Error("El dictado necesita GEMINI_API_KEY en .env. Mientras, escribe tu respuesta."));
     const rec = new SR();
-    rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1;
+    rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = !auto;
     let finalText = "";
     rec.onresult = (e) => {
       let interim = "";
@@ -1032,7 +1045,7 @@ function talk(el) {
       };
       let text;
       try {
-        text = SR ? await listenOnce((x) => (say.value = x), processing)
+        text = SR ? await listenOnce((x) => (say.value = x), processing, { auto: true })
           : await recordAndTranscribe(processing, { autoStop: true, onLevel: (v) => (meter.firstElementChild.style.width = `${Math.round(v * 100)}%`) });
       } catch (e) {
         done.hidden = true; meter.hidden = true;

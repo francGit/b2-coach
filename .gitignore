@@ -6,3 +6,5 @@ tts-cache/
 models/
 public/mobile.js
 .DS_Store
+public/tts-worker.js
+public/ort/

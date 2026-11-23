@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { DEFAULT_MODELS, createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, splitDialogue, esWord } from "./core/ai.mjs";
+import { DEFAULT_MODELS, createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord, VOICES, ALL_VOICES, ttsParts } from "./core/ai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "public");
@@ -105,9 +105,7 @@ async function transcribe(body) {
 
 
 // voz natural: Kokoro (modelo abierto, corre en este Mac, gratis y sin límites). Diálogos "A:/B:" → dos voces.
-export const VOICES = ["af_heart", "am_michael", "af_bella", "am_puck"]; // inglés americano, para elegir
-// en Escuchar se alternan más voces americanas, para acostumbrar el oído a distintos hablantes
-export const ALL_VOICES = [...VOICES, "af_nicole", "af_sarah", "af_aoede", "am_fenrir", "am_adam", "am_eric"];
+export { VOICES, ALL_VOICES };
 const TTS_DIR = path.join(process.env.B2_DATA || here, "tts-cache");
 mkdirSync(TTS_DIR, { recursive: true });
 const ttsFile = (key) => path.join(TTS_DIR, createHash("sha1").update(key).digest("hex") + ".wav");
@@ -125,13 +123,9 @@ let queue = Promise.resolve(); // una síntesis cada vez: el modelo no es reentr
 async function tts(body) {
   const text = String(body.text || "").slice(0, 4000).trim();
   if (!text) throw Object.assign(new Error("Texto vacío."), { status: 400 });
-  const voice = ALL_VOICES.includes(body.voice) ? body.voice : VOICES[0];
-  const other = ALL_VOICES.includes(body.voice2) ? body.voice2 : voice.startsWith("am_") ? "af_heart" : "am_michael";
+  const { voice, other, parts } = ttsParts(text, body.voice, body.voice2);
   const cached = ttsFile(`kokoro|${voice}|${other}|${text}`);
   if (existsSync(cached)) return readFile(cached);
-  const lines = splitDialogue(text).split("\n").map((l) => l.trim()).filter(Boolean);
-  const dialogue = lines.length > 1 && lines.every((l) => /^[AB]:/.test(l));
-  const parts = dialogue ? lines.map((l) => ({ text: l.slice(2).trim(), voice: l[0] === "A" ? voice : other })) : [{ text, voice }];
   const job = queue.then(async () => {
     const model = await getKokoro();
     const pcm = [];

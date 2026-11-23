@@ -2,6 +2,17 @@
 // llamadas a Gemini, schemas y prompts. Solo usa fetch y zod, nada de Node.
 import { z } from "zod";
 
+// voces Kokoro de inglés americano: las 4 para elegir y, en Escuchar, más hablantes para acostumbrar el oído
+export const VOICES = ["af_heart", "am_michael", "af_bella", "am_puck"];
+export const ALL_VOICES = [...VOICES, "af_nicole", "af_sarah", "af_aoede", "am_fenrir", "am_adam", "am_eric"];
+// "A: …\nB: …" → un trozo por turno con la voz de cada hablante
+export function ttsParts(text, voice, voice2) {
+  voice = ALL_VOICES.includes(voice) ? voice : VOICES[0];
+  const other = ALL_VOICES.includes(voice2) ? voice2 : voice.startsWith("am_") ? "af_heart" : "am_michael";
+  const lines = splitDialogue(text).split("\n").map((l) => l.trim()).filter(Boolean);
+  const dialogue = lines.length > 1 && lines.every((l) => /^[AB]:/.test(l));
+  return { voice, other, parts: dialogue ? lines.map((l) => ({ text: l.slice(2).trim(), voice: l[0] === "A" ? voice : other })) : [{ text, voice }] };
+}
 export const DEFAULT_MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
 // fallo de red (Node: «fetch failed» con causa; navegador: «Failed to fetch»): no es culpa del modelo
 const isNetError = (e) => e?.name === "TypeError" && (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|ECONNRESET|UND_ERR_CONNECT/.test(`${e.cause?.code} ${e.cause?.message}`) || /Failed to fetch|Load failed|NetworkError/i.test(e.message));

@@ -5,8 +5,8 @@
   "scripts": {
     "start": "node server.mjs",
     "app": "electron .",
-    "pack": "electron-packager . \"B2 Coach\" --platform=darwin --arch=arm64 --out=dist --overwrite --no-asar --ignore=^/\\.env$ --ignore=^/dist --ignore=^/android --ignore=^/mobile --ignore=^/tts-cache --ignore=^/models --ignore=^/progress\\.db --extend-info=electron/Info.extra.plist && codesign --force --deep -s - \"dist/B2 Coach-darwin-arm64/B2 Coach.app\"",
-    "mobile": "esbuild mobile/api.js --bundle --format=iife --target=chrome110 --minify --outfile=public/mobile.js",
+    "pack": "electron-packager . \"B2 Coach\" --platform=darwin --arch=arm64 --out=dist --overwrite --no-asar --ignore=^/\\.env$ --ignore=^/dist --ignore=^/android --ignore=^/mobile --ignore=^/public/ort --ignore=^/public/tts-worker\\\\.js --ignore=^/public/mobile\\\\.js --ignore=^/tts-cache --ignore=^/models --ignore=^/progress\\.db --extend-info=electron/Info.extra.plist && codesign --force --deep -s - \"dist/B2 Coach-darwin-arm64/B2 Coach.app\"",
+    "mobile": "esbuild mobile/api.js --bundle --format=iife --target=chrome110 --minify --outfile=public/mobile.js && esbuild mobile/tts-worker.js --bundle --format=esm --platform=browser --target=chrome110 --minify --outfile=public/tts-worker.js && mkdir -p public/ort && cp node_modules/@huggingface/transformers/dist/ort-wasm-simd-threaded.jsep.mjs public/ort/ort-wasm.js && cp node_modules/@huggingface/transformers/dist/ort-wasm-simd-threaded.jsep.wasm public/ort/ort-wasm.wasm",
     "apk": "npm run mobile && cap sync android && cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew -q assembleDebug && mkdir -p ../dist && cp app/build/outputs/apk/debug/app-debug.apk ../dist/B2Coach.apk"
   },
   "keywords": [],
@@ -14,6 +14,7 @@
   "license": "ISC",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",
+    "@capacitor-community/speech-recognition": "^7.0.1",
     "@capacitor-community/text-to-speech": "^8.0.2",
     "@capacitor/android": "^8.6.2",
     "@capacitor/core": "^8.6.2",

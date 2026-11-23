@@ -5,7 +5,8 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
-import { createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord } from "../core/ai.mjs";
+import { SpeechRecognition } from "@capacitor-community/speech-recognition";
+import { createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord, VOICES, ALL_VOICES, ttsParts } from "../core/ai.mjs";
 
 const CloudFile = registerPlugin("CloudFile"); // android/…/CloudFilePlugin.java
 
@@ -163,15 +164,54 @@ if (Capacitor.isNativePlatform()) {
     return ipaCache.get(text);
   }
 
+  // ---------- voz natural: Kokoro en un worker (tts-worker.js); cada audio se guarda y no se vuelve a generar ----------
+  let worker, nextId = 0;
+  const pending = new Map();
+  function synth(parts) {
+    if (!worker) {
+      worker = new Worker("tts-worker.js", { type: "module" });
+      worker.onmessage = ({ data }) => {
+        if (data.type === "progress") return window.B2_MOBILE?.onVoiceProgress?.(data);
+        const p = pending.get(data.id); pending.delete(data.id);
+        data.type === "audio" ? p?.resolve(data) : p?.reject(new Error(data.error));
+      };
+      worker.onerror = (e) => { pending.forEach((p) => p.reject(new Error(e.message || "La voz natural falló."))); pending.clear(); worker = null; };
+    }
+    const id = ++nextId;
+    return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ id, parts }); });
+  }
+  function wav(chunks, rate) {
+    const n = chunks.reduce((t, c) => t + c.length, 0), v = new DataView(new ArrayBuffer(44 + n * 2));
+    const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+    let o = 44;
+    for (const c of chunks) for (const x of c) { v.setInt16(o, Math.round(Math.max(-1, Math.min(1, x)) * 0x7fff), true); o += 2; }
+    return new Blob([v.buffer], { type: "audio/wav" });
+  }
+  async function tts({ text, voice, voice2 }) {
+    text = String(text || "").slice(0, 4000).trim();
+    if (!text) fail(400, "Texto vacío.");
+    const t = ttsParts(text, voice, voice2);
+    const hash = hex(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(`kokoro|${t.voice}|${t.other}|${text}`)));
+    const cache = await caches.open("b2-tts"), req = new Request(`/tts-cache/${hash}.wav`);
+    const hit = await cache.match(req);
+    if (hit) return hit.blob();
+    const { pcm, rate } = await synth(t.parts);
+    const blob = wav(pcm, rate);
+    await cache.put(req, new Response(blob, { headers: { "content-type": "audio/wav" } })).catch(() => {});
+    return blob;
+  }
+
   const routes = {
-    "/api/config": () => ({ provider: "gemini", mobile: true, transcribe: !!key, pronounce: !!key, tts: false, voices: [], listenVoices: [] }),
+    "/api/config": () => ({ provider: "gemini", mobile: true, transcribe: !!key, pronounce: !!key, tts: true, voices: VOICES, listenVoices: ALL_VOICES }),
     "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate,
     "/api/login": login, "/api/logout": logout,
     "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore,
     "/api/cloud/now": async () => ({ cloud: await cloudWrite(me()) }), "/api/cloud/pull": async () => ({ changed: await cloudPull(me()) }),
     "/api/transcribe": async ({ audio }) => ({ text: (needKey(), await geminiTranscribe(gemini, audio)) }),
     "/api/pronounce": (b) => (needKey(), AI.pronounce(b)),
-    "/api/tts": () => fail(501, "En el móvil se usa la voz de Android."),
+    "/api/tts": tts,
     "/api/ipa": ipa,
     "/api/chat": AI.chat, "/api/feedback": AI.feedback, "/api/listening": AI.listening, "/api/placement": AI.placement,
     "/api/reading": AI.reading, "/api/writing": AI.writing, "/api/exam": AI.exam, "/api/exam/grade": AI.examGrade,
@@ -179,7 +219,10 @@ if (Capacitor.isNativePlatform()) {
   const respond = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   async function handle(path, raw) {
     await ready;
-    try { return respond(200, await routes[path](raw ? JSON.parse(raw) : {})); }
+    try {
+      const out = await routes[path](raw ? JSON.parse(raw) : {});
+      return out instanceof Blob ? new Response(out, { headers: { "content-type": "audio/wav" } }) : respond(200, out);
+    }
     catch (e) { console.error(path, e); return respond(e.status || 500, { error: e.message, code: e.code }); }
   }
   const apiPath = (input) => {
@@ -196,7 +239,50 @@ if (Capacitor.isNativePlatform()) {
   // al salir de la app, lo pendiente se escribe ya en Drive
   document.addEventListener("visibilitychange", () => document.hidden && [...cloudPending.keys()].forEach(cloudWrite));
 
-  // ---------- voz: la de Android (inglés de EE. UU.); en diálogos A:/B:, dos tonos distintos ----------
+  // ---------- dictado: reconocimiento de voz de Android (rápido, en el teléfono) con la interfaz de
+  // webkitSpeechRecognition que la app ya sabe usar. continuous: sigue escuchando tras las pausas hasta stop()
+  class AndroidSpeech {
+    lang = "en-US"; interimResults = true; continuous = false; onresult = null; onerror = null; onend = null;
+    async start() {
+      Object.assign(this, { text: "", prefix: "", stopped: false, done: false });
+      const perm = await SpeechRecognition.requestPermissions().catch(() => ({}));
+      if (perm.speechRecognition !== "granted") { this.onerror?.({ error: "not-allowed" }); return this.onend?.(); }
+      this.subs = [
+        await SpeechRecognition.addListener("partialResults", (d) => {
+          const t = d.matches?.[0];
+          if (t == null) return;
+          this.text = t; this.emit(false);
+          if (this.ending) { clearTimeout(this.fin); this.fin = setTimeout(() => this.finish(), 700); }
+        }),
+        await SpeechRecognition.addListener("listeningState", (d) => {
+          if (d.status === "started") { clearTimeout(this.idle); this.ending = false; }
+          if (d.status === "stopped") { this.ending = true; clearTimeout(this.fin); this.fin = setTimeout(() => this.finish(), 1500); }
+        }),
+      ];
+      this.listen();
+    }
+    listen() {
+      this.ending = false; clearTimeout(this.idle);
+      this.idle = setTimeout(() => this.finish("no-speech"), 10000); // nadie habla
+      SpeechRecognition.start({ language: this.lang, partialResults: true, popup: false, maxResults: 1 }).catch(() => this.finish("no-speech"));
+    }
+    full() { return `${this.prefix} ${this.text}`.trim(); }
+    emit(isFinal) { this.onresult?.({ results: [Object.assign([{ transcript: this.full() }], { isFinal })] }); }
+    finish(err) {
+      clearTimeout(this.fin); clearTimeout(this.idle);
+      if (this.done) return;
+      if (this.continuous && !this.stopped && (!err || this.full())) { this.prefix = this.full(); this.text = ""; if (!err) return this.listen(); }
+      this.done = true;
+      this.subs?.forEach((s) => s.remove());
+      SpeechRecognition.stop().catch(() => {});
+      if (err && !this.full()) this.onerror?.({ error: err }); else this.emit(true);
+      this.onend?.();
+    }
+    stop() { this.stopped = true; SpeechRecognition.stop().catch(() => {}); clearTimeout(this.fin); this.fin = setTimeout(() => this.finish(), 900); }
+  }
+  window.webkitSpeechRecognition = AndroidSpeech;
+
+  // ---------- voz de respaldo: la de Android (inglés de EE. UU.); en diálogos A:/B:, dos tonos distintos ----------
   if (!window.speechSynthesis) window.speechSynthesis = { getVoices: () => [], cancel() {}, speak() {} };
   let speaking = 0;
   window.B2_MOBILE = {
