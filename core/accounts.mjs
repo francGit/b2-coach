@@ -56,13 +56,15 @@ async function claudeCli({ system, messages, schema, usage }) {
   try { return schema.parse(d.structured_output ?? jsonIn(d.result)); } catch (e) { throw err(`Claude devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`, 502); }
 }
 // Antigravity no lee stdin ni tiene opción de system prompt: todo va en el argumento. Salida estructurada con
-// --json-schema (validada además con zod), en sandbox y con esfuerzo bajo para que tarde segundos
+// --json-schema (validada además con zod), en sandbox y con un modelo rápido
 async function geminiCli({ system, messages, schema, usage }) {
-  if (usage) usage.model = process.env.GEMINI_CLI_MODEL || "predeterminado de Antigravity";
+  // Gemini 4 Hydrogen (Low): rápido (~15 s en un ejercicio; el predeterminado tarda el doble). GEMINI_CLI_MODEL lo cambia
+  const model = process.env.GEMINI_CLI_MODEL || "gemini-4-hydrogen-low";
+  if (usage) usage.model = model;
   if (messages.some((m) => Array.isArray(m.content))) throw err("Gemini (Antigravity) no recibe audio aquí.", 415, "skip");
   const prompt = `SYSTEM INSTRUCTIONS (follow them; do not use tools or files):\n${system || "You are a helpful assistant."}\n\n${transcript(messages)}`;
-  const args = ["-p", prompt, "--output-format", "json", "--sandbox", "--effort", process.env.GEMINI_CLI_EFFORT || "low", "--print-timeout", "140s",
-    ...(process.env.GEMINI_CLI_MODEL ? ["--model", process.env.GEMINI_CLI_MODEL] : [])];
+  // el modelo ya lleva el esfuerzo en el nombre (…-low/-medium/-high): con --model no se pasa --effort
+  const args = ["-p", prompt, "--output-format", "json", "--sandbox", "--print-timeout", "140s", "--model", model];
   if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); args.push("--json-schema", JSON.stringify(js)); }
   const { GEMINI_API_KEY, GOOGLE_API_KEY, ...env } = process.env;
   const { out, errOut } = await run(CLI.geminicli.bin, args, "", env, "Gemini");

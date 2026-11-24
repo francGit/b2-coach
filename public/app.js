@@ -413,6 +413,12 @@ function addCard(front, back, note = "") {
 const dueCards = () => S.deck.filter((c) => c.due <= today());
 
 // ---------- ejercicios guardados: se preparan con conexión y se usan cuando no hay IA ----------
+// el ejercicio nuevo se pinta en #ex, que puede quedar fuera de la vista: se lleva ahí y se enfoca su título
+function showEx() {
+  const h = $("#ex h2");
+  if (!h) return;
+  h.tabIndex = -1; h.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); h.focus({ preventScroll: true });
+}
 // S.stock = { listen: [{ week, x }], read: [{ week, x }] }, como mucho 4 de cada tipo
 function fromStock(kind, e, week) {
   if (!["offline", "quota"].includes(e.code)) return null;
@@ -1242,11 +1248,11 @@ function listen(el) {
     </section>
     <div id="ex"></div>`;
   $("#gen").onclick = async () => {
-    const st = $("#st"); st.className = "status muted"; st.textContent = "Preparando el ejercicio…"; $("#gen").disabled = true;
-    try { renderEx(await api("/api/listening", { topic: w.listen, grammar: w.grammar, level: w.level })); st.textContent = ""; }
+    const st = $("#st"); st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio… (la IA tarda unos 15-40 s)`; $("#gen").disabled = true;
+    try { renderEx(await api("/api/listening", { topic: w.listen, grammar: w.grammar, level: w.level })); st.textContent = ""; showEx(); }
     catch (e) {
       const x = fromStock("listen", e, selWeek);
-      if (x) { renderEx(x); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas un ejercicio que ya estaba preparado. El audio y el dictado funcionan igual."; }
+      if (x) { renderEx(x); showEx(); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas un ejercicio que ya estaba preparado. El audio y el dictado funcionan igual."; }
       else { st.className = "status error"; st.textContent = e.code ? `${e.message} No hay ejercicios guardados todavía: se preparan solos cuando hay conexión.` : e.message; }
     }
     $("#gen").disabled = false;
@@ -1255,8 +1261,8 @@ function listen(el) {
     const st = $("#st-real"), source = $("#src-text").value.trim(), link = $("#src-link").value.trim();
     if (source.split(/\s+/).length < 40) { st.className = "status error"; st.textContent = "Pega una transcripción más larga (al menos unas 40 palabras)."; return $("#src-text").focus(); }
     if (link && !/^https?:\/\//.test(link)) { st.className = "status error"; st.textContent = "El enlace debe empezar por https://"; return $("#src-link").focus(); }
-    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio…`; $("#gen-real").disabled = true;
-    try { renderEx(await api("/api/listening", { source, level: w.level }), link || true); st.textContent = ""; }
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio… (la IA tarda unos 15-40 s)`; $("#gen-real").disabled = true;
+    try { renderEx(await api("/api/listening", { source, level: w.level }), link || true); st.textContent = ""; showEx(); }
     catch (e) { st.className = "status error"; st.textContent = e.message; }
     $("#gen-real").disabled = false;
   };
@@ -1544,10 +1550,10 @@ function read(el) {
   $("#gen").onclick = async () => {
     const st = $("#st"), b = $("#gen"); b.disabled = true;
     st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio…`;
-    try { render(await api("/api/reading", { topic: w.listen, grammar: w.grammar, level: rwLevel() })); st.textContent = ""; }
+    try { render(await api("/api/reading", { topic: w.listen, grammar: w.grammar, level: rwLevel() })); st.textContent = ""; showEx(); }
     catch (e) {
       const x = fromStock("read", e, rwWeek());
-      if (x) { render(x); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas una lectura ya preparada. La corrección de la escritura necesitará conexión."; }
+      if (x) { render(x); showEx(); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas una lectura ya preparada. La corrección de la escritura necesitará conexión."; }
       else { st.className = "status error"; st.textContent = e.code ? `${e.message} No hay lecturas guardadas todavía: se preparan solas cuando hay conexión.` : e.message; }
     }
     b.disabled = false;
