@@ -698,6 +698,35 @@ function free(el) {
 }
 
 // ---------- Ajustes: inicio, voz, recordatorio y copia de seguridad ----------
+// ---------- Ajustes → conexión con tu cuenta (solo Mac): Claude o Gemini, como lpm, sin claves de API ----------
+async function accCard(box) {
+  let r;
+  try { r = await post("/api/accounts", {}); } catch (e) { box.innerHTML = `<h2>Conexión con tu cuenta</h2><p class="status error">${esc(e.message)}</p>`; return; }
+  box.innerHTML = `<h2>Conexión con tu cuenta</h2>
+    <p class="muted">Como lpm: B2 Coach usa los programas oficiales con la sesión que inicias una vez. Claude gasta el cupo de tu plan Pro o Max; Gemini, el de tu cuenta de Google. No cobran por API.
+      Si la elegida falla o se queda sin cupo, contesta la otra y después tu clave de Gemini${r.geminiKey ? " (guardada)" : ""}. La corrección de pronunciación escucha tu audio, así que esa sigue usando la clave de Gemini.</p>
+    <fieldset class="acc"><legend>Conexión principal</legend>
+    ${r.accounts.map((a) => { const v = a.id === "claude" ? "claude" : "gemini"; return `<div class="prov">
+      <label class="radio"><input type="radio" name="ai-first" value="${v}" ${r.first === v ? "checked" : ""} ${a.found ? "" : "disabled"}> <strong>${esc(a.label)}</strong></label>
+      <span class="muted">${a.found ? (a.on ? "instalado" : "desactivado en el .env") : "no instalado"}</span>
+      <div class="row"><button class="secondary" data-login="${a.id}">${a.found ? "Iniciar sesión…" : "Instalar e iniciar sesión…"}</button>${a.on ? `<button class="secondary" data-test="${a.id}">Probar</button>` : ""}</div>
+      <p class="status" id="acc-${a.id}" role="status"></p></div>`; }).join("")}
+    </fieldset>
+    <p class="muted">«Iniciar sesión» abre Terminal: en Claude se abre el inicio de sesión; en Gemini se abre Antigravity: inicia sesión con tu cuenta de Google. Luego vuelve y pulsa «Probar».</p>`;
+  const st = (id, cls, html) => { const e = $(`#acc-${id}`, box); e.className = `status ${cls}`; e.innerHTML = html; };
+  box.querySelectorAll('input[name="ai-first"]').forEach((i) => (i.onchange = async () => {
+    await post("/api/accounts", { first: i.value }); toast(`Conexión principal: ${i.value === "claude" ? "Claude" : "Gemini"}.`);
+  }));
+  box.querySelectorAll("[data-login]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.login;
+    try { await post("/api/accounts", { login: id }); st(id, "muted", "Terminal abierto: inicia sesión ahí y luego pulsa «Probar» (o vuelve a abrir Ajustes si lo acabas de instalar)."); }
+    catch (e) { st(id, "error", esc(e.message)); }
+  }));
+  box.querySelectorAll("[data-test]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.test; st(id, "muted", `<span class="spinner" aria-hidden="true"></span>Probando…`);
+    try { await post("/api/accounts", { test: id }); st(id, "good", "Funciona."); } catch (e) { st(id, "error", esc(e.message)); }
+  }));
+}
 function settings(el) {
   el.innerHTML = `
     <section class="card">
@@ -746,6 +775,7 @@ function settings(el) {
         Tu progreso actual queda guardado en las copias como «antes de reemplazar», por si te arrepientes.</p>
       <button class="secondary" id="reset">Reiniciar mi plan…</button>
     </section>
+    ${window.B2_MOBILE ? "" : `<section class="card" id="acc-card"><h2>Conexión con tu cuenta</h2><p class="muted">Comprobando…</p></section>`}
     ${window.B2_MOBILE ? `<section class="card">
       <h2>Clave de Gemini</h2>
       <p class="muted">La app del móvil habla directamente con Gemini con tu clave (la misma que usas en el Mac, en aistudio.google.com). Se guarda solo en este teléfono.</p>
@@ -821,6 +851,7 @@ function settings(el) {
     clShow((await post("/api/backups", {})).cloud);
   });
   $("#cl-now")?.addEventListener("click", clNow);
+  if ($("#acc-card")) accCard($("#acc-card"));
   if (window.B2_MOBILE) {
     const M = window.B2_MOBILE, kSt = $("#gkey-st");
     $("#gkey-save").onclick = async () => {

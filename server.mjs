@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { accounts, anyAccount, accountRoute, accountStatus } from "./core/accounts.mjs";
 import { DEFAULT_MODELS, createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord, VOICES, ALL_VOICES, ttsParts } from "./core/ai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -19,7 +20,7 @@ const GEMINI_KEY = process.env.GEMINI_API_KEY;
 // en orden: si uno está saturado (503), sin cuota (429) o no responde, se prueba el siguiente
 const GEMINI_MODELS = process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.split(",").map((m) => m.trim()).filter(Boolean) : DEFAULT_MODELS;
 const GEMINI_MODEL = GEMINI_MODELS[0];
-const client = GEMINI_KEY ? null : new Anthropic();
+const client = GEMINI_KEY || anyAccount() ? null : new Anthropic();
 
 const gemini = createGemini({ key: GEMINI_KEY, models: GEMINI_MODELS });
 
@@ -36,7 +37,27 @@ async function claudeJson({ system, messages, schema, effort }) {
   if (!msg.parsed_output) throw new Error("No se pudo leer la respuesta del modelo.");
   return msg.parsed_output;
 }
-const json = (args) => (GEMINI_KEY ? gemini(args) : claudeJson(args));
+// IA en relevo: tu cuenta (Claude o Gemini, como lpm; la elegida primero en Ajustes) y luego la clave de Gemini.
+// Si una está saturada, sin cupo, sin sesión o no recibe audio (pronunciación), contesta la siguiente
+const ENV_FILE = path.join(process.env.B2_DATA || here, ".env");
+const providers = () => [...accounts(), ...(GEMINI_KEY ? [["gemini", gemini]] : [])];
+async function relay(args) {
+  const list = providers(), errors = [];
+  for (const [name, fn] of list) {
+    try { return await fn(args); }
+    catch (e) { errors.push(e); if (e.code !== "skip") console.warn(`${name} falló (${e.message}) → siguiente`); }
+  }
+  const real = errors.filter((e) => e.code !== "skip");
+  if (real.length && real.every((e) => e.code === "offline")) throw Object.assign(new Error("Sin conexión a internet: esta parte necesita la IA."), { status: 503, code: "offline" });
+  if (real.some((e) => e.code === "quota" || e.status === 429 || e.status === 503)) throw Object.assign(new Error("La IA está saturada o sin cupo ahora; se recupera sola. Prueba en unos minutos o cambia la conexión en Ajustes."), { status: 429, code: "quota" });
+  throw real.at(-1) || errors.at(-1) || Object.assign(new Error("Conecta Claude o Gemini en Ajustes → Conexión con tu cuenta."), { status: 400 });
+}
+const useRelay = () => providers().length > 0;
+const json = (args) => (useRelay() ? relay(args) : claudeJson(args));
+// Ajustes → conexión con tu cuenta
+async function accountsRoute(b) {
+  return (await accountRoute(b, { envFile: ENV_FILE })) || { ...accountStatus(), geminiKey: Boolean(GEMINI_KEY) };
+}
 
 
 function refusalCheck(msg) {
@@ -152,7 +173,7 @@ function wav24k(chunks, rate = 24000) {
 
 const AI = makeAI({
   json,
-  chatReply: (args) => (GEMINI_KEY ? gemini(args) : claudeChat(args)),
+  chatReply: (args) => (useRelay() ? relay(args) : claudeChat(args)),
   // primero Whisper en este Mac; si falla, Gemini
   blindTranscript: (audio) => localTranscript(audio).catch(() => geminiTranscribe(gemini, audio, BLIND_PROMPT)),
 });
@@ -310,12 +331,15 @@ async function ipa({ text }) {
   return ipaCache.get(text);
 }
 
-const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow, "/api/exam": exam, "/api/reading": reading, "/api/writing": writing, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
+const routes = { "/api/accounts": accountsRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow, "/api/exam": exam, "/api/reading": reading, "/api/writing": writing, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: GEMINI_KEY ? "gemini" : "claude", transcribe: true, pronounce: !!GEMINI_KEY, tts: true, voices: VOICES, listenVoices: ALL_VOICES }));
+  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: useRelay() ? "relay" : "claude", transcribe: true, pronounce: !!GEMINI_KEY, tts: true, voices: VOICES, listenVoices: ALL_VOICES }));
+  // solo la propia app: una web abierta en el navegador no puede cambiar ajustes ni progreso con un POST a localhost
+  const origin = req.headers.origin;
+  if (req.method === "POST" && origin && origin !== `http://localhost:${PORT}` && origin !== `http://127.0.0.1:${PORT}`) return res.writeHead(403).end();
   if (req.method === "POST" && routes[url.pathname]) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -325,7 +349,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     } catch (err) {
       const status = err instanceof Anthropic.APIError ? err.status || 502 : err.status || 500;
-      const message = !GEMINI_KEY && (err instanceof Anthropic.AuthenticationError || /credentials|api key|apiKey/i.test(err.message))
+      const message = !useRelay() && (err instanceof Anthropic.AuthenticationError || /credentials|api key|apiKey/i.test(err.message))
         ? "Falta la clave: pon GEMINI_API_KEY (o ANTHROPIC_API_KEY) en b2-coach/.env y reinicia."
         : err.message;
       console.error(url.pathname, status, err.message);
@@ -346,7 +370,7 @@ const server = http.createServer(async (req, res) => {
 export const ready = new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(PORT, "127.0.0.1", () => {
-    console.log(`B2 Coach → http://localhost:${PORT} (${GEMINI_KEY ? GEMINI_MODELS.join(" → ") : MODEL})`);
+    console.log(`B2 Coach → http://localhost:${PORT} (IA: ${useRelay() ? providers().map(([n]) => n).join(" → ") : MODEL})`);
     getKokoro().catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz
     getWhisper().catch((e) => console.warn("Dictado local no disponible:", e.message));
     resolve(PORT);

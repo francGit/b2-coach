@@ -8,7 +8,9 @@ const envFile = path.join(app.getPath("userData"), ".env");
 function loadEnv() {
   if (!existsSync(envFile)) copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../.env.example"), envFile);
   process.loadEnvFile(envFile);
-  return Boolean(process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
+  // con Claude Code o Antigravity (Gemini) instalados no hace falta clave: se usa tu cuenta (Ajustes → Conexión con tu cuenta)
+  const cli = ["claude", "agy"].some((n) => [path.join(app.getPath("home"), ".local/bin", n), `/opt/homebrew/bin/${n}`, `/usr/local/bin/${n}`].some(existsSync));
+  return cli || Boolean(process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
 }
 
 app.whenReady().then(async () => {

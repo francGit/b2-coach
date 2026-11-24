@@ -1,6 +1,8 @@
 # B2 Coach — 12 semanas hacia B2 en speaking y listening
 
 1. Copia `.env.example` como `.env` (ya está creado) y pon tu `GEMINI_API_KEY`.
+   Sin clave también funciona con tu cuenta, como lpm: Claude (suscripción Pro/Max, con Claude Code) o Gemini (cuenta de Google, con Antigravity CLI: Google ya no deja usar Gemini CLI con cuentas personales).
+   En Ajustes → «Conexión con tu cuenta» eliges cuál va primero e inicias sesión (abre Terminal). La pronunciación sigue usando la clave de Gemini, porque escucha tu audio.
 2. Arranca:
 ```bash
 cd b2-coach
