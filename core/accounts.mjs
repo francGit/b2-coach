@@ -38,21 +38,27 @@ function run(bin, args, input, env, label) {
   });
 }
 const status = (msg) => (/log ?in|auth|credential|sign in|oauth/i.test(msg) ? 401 : /limit|usage|quota|exhausted|overloaded|capacity|429|503/i.test(msg) ? 429 : 502);
-async function claudeCli({ system, messages, schema }) {
+async function claudeCli({ system, messages, schema, usage }) {
   if (messages.some((m) => Array.isArray(m.content))) throw err("Claude no recibe audio aquí.", 415, "skip");
-  const args = ["-p", "--output-format", "json", "--model", process.env.CLAUDE_CLI_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+  const model = process.env.CLAUDE_CLI_MODEL || "sonnet";
+  if (usage) usage.model = model;
+  const args = ["-p", "--output-format", "json", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
   if (system) args.push("--system-prompt", system);
   if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); args.push("--json-schema", JSON.stringify(js)); }
   const { ANTHROPIC_API_KEY, ...env } = process.env;
   const { out, errOut } = await run(CLI.claude.bin, args, transcript(messages), env, "Claude");
   let d; try { d = JSON.parse(out); } catch { throw err(`Claude: ${(errOut || out).trim().slice(0, 300) || "sin respuesta"}`, 502); }
+  // tokens y coste equivalente en API (con la suscripción no se cobra)
+  const u = d.usage || {};
+  if (usage) Object.assign(usage, { model: Object.keys(d.modelUsage || {})[0] || model, input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0, cost_usd: d.total_cost_usd || 0 });
   if (d.is_error) { const msg = String(d.result || d.subtype || "error"); throw err(`Claude: ${msg.slice(0, 300)}`, status(msg)); }
   if (!schema) return String(d.result || "").trim();
   try { return schema.parse(d.structured_output ?? jsonIn(d.result)); } catch (e) { throw err(`Claude devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`, 502); }
 }
 // Antigravity no lee stdin ni tiene opción de system prompt: todo va en el argumento. Salida estructurada con
 // --json-schema (validada además con zod), en sandbox y con esfuerzo bajo para que tarde segundos
-async function geminiCli({ system, messages, schema }) {
+async function geminiCli({ system, messages, schema, usage }) {
+  if (usage) usage.model = process.env.GEMINI_CLI_MODEL || "predeterminado de Antigravity";
   if (messages.some((m) => Array.isArray(m.content))) throw err("Gemini (Antigravity) no recibe audio aquí.", 415, "skip");
   const prompt = `SYSTEM INSTRUCTIONS (follow them; do not use tools or files):\n${system || "You are a helpful assistant."}\n\n${transcript(messages)}`;
   const args = ["-p", prompt, "--output-format", "json", "--sandbox", "--effort", process.env.GEMINI_CLI_EFFORT || "low", "--print-timeout", "140s",
@@ -61,6 +67,7 @@ async function geminiCli({ system, messages, schema }) {
   const { GEMINI_API_KEY, GOOGLE_API_KEY, ...env } = process.env;
   const { out, errOut } = await run(CLI.geminicli.bin, args, "", env, "Gemini");
   let d; try { d = JSON.parse(out.slice(out.indexOf("{"))); } catch { const msg = (errOut || out).trim(); throw err(`Gemini: ${msg.slice(-300) || "sin respuesta"}`, status(msg)); }
+  if (usage && d.usage) Object.assign(usage, { input: d.usage.input_tokens || 0, output: (d.usage.output_tokens || 0) + (d.usage.thinking_tokens || 0) });
   if (d.status !== "SUCCESS") { const msg = String(d.error?.message || d.error || d.response || d.status); throw err(`Gemini: ${msg.slice(0, 300)}`, status(msg)); }
   if (!schema) return String(d.response || "").trim();
   try { return schema.parse(d.structured_output ?? jsonIn(d.response)); } catch (e) { throw err(`Gemini devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`, 502); }

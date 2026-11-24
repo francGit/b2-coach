@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { appendFile } from "node:fs/promises";
+import { createUsage } from "./core/usage.mjs";
 import { accounts, anyAccount, accountRoute, accountStatus } from "./core/accounts.mjs";
 import { DEFAULT_MODELS, createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord, VOICES, ALL_VOICES, ttsParts } from "./core/ai.mjs";
 
@@ -25,7 +28,7 @@ const client = GEMINI_KEY || anyAccount() ? null : new Anthropic();
 const gemini = createGemini({ key: GEMINI_KEY, models: GEMINI_MODELS });
 
 // Claude: JSON con structured outputs.
-async function claudeJson({ system, messages, schema, effort }) {
+async function claudeJson({ system, messages, schema, effort, usage }) {
   const msg = await client.messages.parse({
     model: MODEL,
     max_tokens: 4096,
@@ -33,6 +36,7 @@ async function claudeJson({ system, messages, schema, effort }) {
     ...(system && { system }),
     messages,
   });
+  if (usage) Object.assign(usage, { model: msg.model, input: msg.usage?.input_tokens || 0, output: msg.usage?.output_tokens || 0 });
   refusalCheck(msg);
   if (!msg.parsed_output) throw new Error("No se pudo leer la respuesta del modelo.");
   return msg.parsed_output;
@@ -40,11 +44,24 @@ async function claudeJson({ system, messages, schema, effort }) {
 // IA en relevo: tu cuenta (Claude o Gemini, como lpm; la elegida primero en Ajustes) y luego la clave de Gemini.
 // Si una está saturada, sin cupo, sin sesión o no recibe audio (pronunciación), contesta la siguiente
 const ENV_FILE = path.join(process.env.B2_DATA || here, ".env");
+// consumo de IA: una línea JSON por llamada en ai-usage.jsonl, con la función (ruta) que la pidió
+const USAGE_FILE = path.join(process.env.B2_DATA || here, "ai-usage.jsonl");
+const reqCtx = new AsyncLocalStorage();
+const usage = createUsage({
+  load: existsSync(USAGE_FILE) ? readFileSync(USAGE_FILE, "utf8").split("\n").filter(Boolean).slice(-5000).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : [],
+  persist: (row) => appendFile(USAGE_FILE, JSON.stringify(row) + "\n").catch(() => {}),
+  context: () => ({ route: reqCtx.getStore() }),
+});
+const usageRoute = async (b) => {
+  if (b.clear) { usage.clear(); await writeFile(USAGE_FILE, ""); }
+  return usage.summary(Number(b.days) || 0);
+};
+const meteredGemini = usage.meter("gemini", gemini); // llamadas directas (dictado)
 const providers = () => [...accounts(), ...(GEMINI_KEY ? [["gemini", gemini]] : [])];
 async function relay(args) {
   const list = providers(), errors = [];
   for (const [name, fn] of list) {
-    try { return await fn(args); }
+    try { return await usage.meter(name, fn)(args); }
     catch (e) { errors.push(e); if (e.code !== "skip") console.warn(`${name} falló (${e.message}) → siguiente`); }
   }
   const real = errors.filter((e) => e.code !== "skip");
@@ -53,7 +70,7 @@ async function relay(args) {
   throw real.at(-1) || errors.at(-1) || Object.assign(new Error("Conecta Claude o Gemini en Ajustes → Conexión con tu cuenta."), { status: 400 });
 }
 const useRelay = () => providers().length > 0;
-const json = (args) => (useRelay() ? relay(args) : claudeJson(args));
+const json = (args) => (useRelay() ? relay(args) : usage.meter("anthropic", claudeJson)(args));
 // Ajustes → conexión con tu cuenta
 async function accountsRoute(b) {
   return (await accountRoute(b, { envFile: ENV_FILE })) || { ...accountStatus(), geminiKey: Boolean(GEMINI_KEY) };
@@ -65,7 +82,7 @@ function refusalCheck(msg) {
 }
 
 // chat sin Gemini: Claude con respaldo de modelo en el servidor
-async function claudeChat({ system, messages }) {
+async function claudeChat({ system, messages, usage }) {
   const msg = await client.beta.messages.create({
     model: MODEL,
     max_tokens: 1024,
@@ -75,6 +92,7 @@ async function claudeChat({ system, messages }) {
     system,
     messages,
   });
+  if (usage) Object.assign(usage, { model: msg.model, input: msg.usage?.input_tokens || 0, output: msg.usage?.output_tokens || 0 });
   refusalCheck(msg);
   return msg.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
 }
@@ -121,7 +139,7 @@ async function transcribe(body) {
     console.warn("Whisper falló, uso Gemini:", e.message);
     if (!GEMINI_KEY) throw Object.assign(new Error("No pude transcribir tu voz. Escribe tu respuesta."), { status: 500 });
   }
-  return { text: await geminiTranscribe(gemini, body.audio) };
+  return { text: await geminiTranscribe(meteredGemini, body.audio) };
 }
 
 
@@ -173,9 +191,9 @@ function wav24k(chunks, rate = 24000) {
 
 const AI = makeAI({
   json,
-  chatReply: (args) => (useRelay() ? relay(args) : claudeChat(args)),
+  chatReply: (args) => (useRelay() ? relay(args) : usage.meter("anthropic", claudeChat)(args)),
   // primero Whisper en este Mac; si falla, Gemini
-  blindTranscript: (audio) => localTranscript(audio).catch(() => geminiTranscribe(gemini, audio, BLIND_PROMPT)),
+  blindTranscript: (audio) => localTranscript(audio).catch(() => geminiTranscribe(meteredGemini, audio, BLIND_PROMPT)),
 });
 const { chat, feedback, placement, exam, examGrade, reading, writing, listening } = AI;
 const pronounce = (body) => (GEMINI_KEY ? AI.pronounce(body) : fail(400, "La corrección de pronunciación necesita GEMINI_API_KEY."));
@@ -331,7 +349,7 @@ async function ipa({ text }) {
   return ipaCache.get(text);
 }
 
-const routes = { "/api/accounts": accountsRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow, "/api/exam": exam, "/api/reading": reading, "/api/writing": writing, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
+const routes = { "/api/usage": usageRoute, "/api/accounts": accountsRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow, "/api/exam": exam, "/api/reading": reading, "/api/writing": writing, "/api/exam/grade": examGrade, "/api/chat": chat, "/api/feedback": feedback, "/api/listening": listening, "/api/placement": placement, "/api/transcribe": transcribe, "/api/tts": tts, "/api/pronounce": pronounce, "/api/ipa": ipa };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {
@@ -344,7 +362,7 @@ const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     try {
-      const out = await routes[url.pathname](JSON.parse(raw || "{}"));
+      const out = await reqCtx.run(url.pathname, () => routes[url.pathname](JSON.parse(raw || "{}")));
       if (Buffer.isBuffer(out)) return res.writeHead(200, { "content-type": "audio/wav" }).end(out);
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     } catch (err) {

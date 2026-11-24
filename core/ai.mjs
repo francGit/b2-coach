@@ -23,7 +23,8 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
   const cooldown = new Map();
   const rest = (model, status) => cooldown.set(model, Date.now() + (status === 429 ? 30 : 3) * 60000);
   // Gemini (REST generateContent). Devuelve texto, o el JSON ya parseado si hay schema.
-  async function gemini({ system, messages, schema }) {
+  // usage (opcional): aquí se dejan el modelo que contestó y los tokens, para el registro de consumo
+  async function gemini({ system, messages, schema, usage }) {
     const contents = messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: Array.isArray(m.content) ? m.content : [{ text: m.content }] }));
     const generationConfig = {};
     if (schema) {
@@ -34,6 +35,7 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
     let data, lastErr, offline = 0, tried = 0;
     const live = models.filter((m) => !(cooldown.get(m) > Date.now()));
     for (const model of live.length ? live : models) {
+      if (usage) usage.model = model;
       try {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: "POST", body, signal: AbortSignal.timeout(45000),
@@ -57,6 +59,8 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
     if (!data && offline === tried) throw Object.assign(new Error("Sin conexión a internet: esta parte necesita la IA."), { status: 503, code: "offline" });
     if (!data && lastErr.status === 429) throw Object.assign(new Error("Se agotó por ahora la cuota gratuita de Gemini; se recupera sola."), { status: 429, code: "quota" });
     if (!data) throw lastErr;
+    const um = data.usageMetadata || {};
+    if (usage) Object.assign(usage, { input: um.promptTokenCount || 0, output: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
     if (!text) throw Object.assign(new Error(`Gemini no devolvió texto (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "sin motivo"}).`), { status: 422 });
     return schema ? schema.parse(JSON.parse(text)) : text;

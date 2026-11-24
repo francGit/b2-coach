@@ -8,3 +8,4 @@ public/mobile.js
 .DS_Store
 public/tts-worker.js
 public/ort/
+ai-usage.jsonl

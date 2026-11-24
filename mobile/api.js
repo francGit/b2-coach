@@ -6,6 +6,7 @@ import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { SpeechRecognition } from "@capacitor-community/speech-recognition";
+import { createUsage } from "../core/usage.mjs";
 import { createGemini, geminiTranscribe, BLIND_PROMPT, makeAI, esWord, VOICES, ALL_VOICES, ttsParts } from "../core/ai.mjs";
 
 const CloudFile = registerPlugin("CloudFile"); // android/…/CloudFilePlugin.java
@@ -21,13 +22,22 @@ if (Capacitor.isNativePlatform()) {
   const remove = (path) => Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => {});
 
   // ---------- clave de Gemini ----------
+  // consumo de IA en este teléfono (últimas 1000 llamadas, en el almacenamiento de la app)
+  let curRoute = null;
+  const usage = createUsage({
+    load: (() => { try { return JSON.parse(localStorage.getItem("ai-usage") || "[]"); } catch { return []; } })(),
+    persist: (_, rows) => localStorage.setItem("ai-usage", JSON.stringify(rows.slice(-1000))),
+    context: () => ({ route: curRoute }),
+  });
+  const usageRoute = (b) => { if (b.clear) { usage.clear(); localStorage.removeItem("ai-usage"); } return usage.summary(Number(b.days) || 0); };
   let key = "", gemini = createGemini({ key });
+  const metered = (a) => usage.meter("gemini", gemini)(a);
   const ready = Preferences.get({ key: "gemini" }).then(({ value }) => { key = value || ""; gemini = createGemini({ key }); });
   const needKey = () => key || fail(400, "Pon tu clave de Gemini en Ajustes → Clave de Gemini.");
   const AI = makeAI({
-    json: (a) => (needKey(), gemini(a)),
-    chatReply: (a) => (needKey(), gemini(a)),
-    blindTranscript: (audio) => geminiTranscribe(gemini, audio, BLIND_PROMPT),
+    json: (a) => (needKey(), metered(a)),
+    chatReply: (a) => (needKey(), metered(a)),
+    blindTranscript: (audio) => geminiTranscribe(metered, audio, BLIND_PROMPT),
   });
 
   // ---------- perfiles (como en el Mac: PIN opcional, 5 fallos → 30 s de espera) ----------
@@ -209,7 +219,8 @@ if (Capacitor.isNativePlatform()) {
     "/api/login": login, "/api/logout": logout,
     "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore,
     "/api/cloud/now": async () => ({ cloud: await cloudWrite(me()) }), "/api/cloud/pull": async () => ({ changed: await cloudPull(me()) }),
-    "/api/transcribe": async ({ audio }) => ({ text: (needKey(), await geminiTranscribe(gemini, audio)) }),
+    "/api/transcribe": async ({ audio }) => ({ text: (needKey(), await geminiTranscribe(metered, audio)) }),
+    "/api/usage": usageRoute,
     "/api/pronounce": (b) => (needKey(), AI.pronounce(b)),
     "/api/tts": tts,
     "/api/ipa": ipa,
@@ -220,6 +231,7 @@ if (Capacitor.isNativePlatform()) {
   async function handle(path, raw) {
     await ready;
     try {
+      curRoute = path;
       const out = await routes[path](raw ? JSON.parse(raw) : {});
       return out instanceof Blob ? new Response(out, { headers: { "content-type": "audio/wav" } }) : respond(200, out);
     }

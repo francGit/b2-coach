@@ -727,6 +727,84 @@ async function accCard(box) {
     try { await post("/api/accounts", { test: id }); st(id, "good", "Funciona."); } catch (e) { st(id, "error", esc(e.message)); }
   }));
 }
+// ---------- Ajustes en pestañas: General · IA · Consumo de IA · Datos ----------
+let setTab = "general";
+const SET_TABS = [["general", "General"], ["ai", "IA"], ["usage", "Consumo de IA"], ["data", "Datos"]];
+// reparte las tarjetas ya pintadas por su título (así cada tarjeta sigue siendo la misma, con sus eventos)
+function settingsTabs(el) {
+  const tabOf = (h) => (/Proveedores|Conexión|Clave de Gemini/.test(h) ? "ai" : /Copia|Reiniciar/.test(h) ? "data" : "general");
+  const cards = [...el.children];
+  el.innerHTML = `<div class="tabs" role="tablist" aria-label="Ajustes">${SET_TABS.map(([id, label]) =>
+    `<button role="tab" id="tab-s-${id}" aria-controls="tp-s-${id}" aria-selected="${setTab === id}" tabindex="${setTab === id ? 0 : -1}" data-tab="${id}">${label}</button>`).join("")}</div>
+    ${SET_TABS.map(([id]) => `<div role="tabpanel" id="tp-s-${id}" aria-labelledby="tab-s-${id}" tabindex="0" ${setTab === id ? "" : "hidden"}></div>`).join("")}`;
+  cards.forEach((c) => $(`#tp-s-${tabOf(c.querySelector("h2")?.textContent || "")}`, el).append(c));
+  $("#tp-s-usage", el).innerHTML = `<section class="card" id="usage-card"><h2>Consumo de IA</h2><p class="muted">Cargando…</p></section>`;
+  const tabs = [...el.querySelectorAll("[role=tab]")];
+  const pick = (t) => {
+    setTab = t.dataset.tab;
+    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $(`#tp-s-${x.dataset.tab}`, el).hidden = !on; });
+    if (setTab === "usage") usageCard($("#usage-card", el));
+    t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
+      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
+    };
+  });
+  if (setTab === "usage") usageCard($("#usage-card", el));
+}
+
+// ---------- Consumo de IA: qué proveedor y modelo contestó, tokens, tiempo y fallos (para decidir mejoras) ----------
+const USE_FN = {
+  "/api/quiz": "Preguntas de teoría", "/api/theory/grade": "Corrección de teoría", "/api/exercise": "Ejercicio de código", "/api/code/review": "Code review",
+  "/api/interview/grade": "Nota de la entrevista", "/api/diagnose": "Diagnóstico", "/api/job": "Análisis de oferta", "/api/project/review": "Revisión del proyecto",
+  "/api/plan": "Plan a medida", "/api/transcribe": "Dictado", "/api/chat": "Conversación / entrevista", "/api/feedback": "Corrección de la conversación",
+  "/api/listening": "Escuchar", "/api/placement": "Test de nivel", "/api/reading": "Lectura", "/api/writing": "Escritura", "/api/exam": "Simulacro",
+  "/api/exam/grade": "Nota del simulacro", "/api/pronounce": "Pronunciación", app: "Otras",
+};
+let useDays = 7;
+const num = (x) => Math.round(x || 0).toLocaleString("es");
+const secs = (ms) => (ms >= 10000 ? `${Math.round(ms / 1000)} s` : `${(ms / 1000).toFixed(1).replace(".", ",")} s`);
+async function usageCard(box) {
+  let r;
+  try { r = await post("/api/usage", { days: useDays }); }
+  catch (e) { box.innerHTML = `<h2>Consumo de IA</h2><p class="status error">${esc(e.message)}</p>`; return; }
+  const T = r.total, ok = T.calls ? Math.round((T.ok / T.calls) * 100) : 0;
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+  box.innerHTML = `<h2>Consumo de IA</h2>
+    <p class="muted">Cada llamada a la IA ${window.MOBILE || window.B2_MOBILE ? "de este teléfono" : "de este Mac (todos los perfiles)"}: quién contestó, con qué modelo, cuántos tokens, cuánto tardó y si falló.
+      Sirve para ver qué proveedor rinde mejor y qué partes de la app gastan más.${r.first ? ` Registro desde el ${esc(new Date(r.first).toLocaleDateString("es"))}.` : ""}</p>
+    <div class="row" role="group" aria-label="Periodo">${[[1, "Hoy"], [7, "7 días"], [30, "30 días"], [0, "Todo"]].map(([d, l]) =>
+      `<button class="secondary${d === useDays ? " t-sel" : ""}" data-days="${d}" aria-pressed="${d === useDays}">${l}</button>`).join("")}</div>
+    ${T.calls ? `<div class="sum-grid">
+      <div class="sum-tile"><b>${num(T.calls)}</b><span>llamadas · ${ok}% bien</span></div>
+      <div class="sum-tile"><b>${num(T.input)}</b><span>tokens de entrada</span></div>
+      <div class="sum-tile"><b>${num(T.output)}</b><span>tokens de salida</span></div>
+      <div class="sum-tile"><b>${secs(T.avgMs)}</b><span>tiempo medio</span></div>
+      ${T.cost_usd > 0 ? `<div class="sum-tile"><b>$${T.cost_usd.toFixed(2)}</b><span>coste equivalente en la API de Claude (con la suscripción no se cobra)</span></div>` : ""}
+    </div>
+    <h3>Por proveedor y modelo</h3>
+    ${table(["Proveedor", "Modelo", "Llamadas", "Fallos", "Entrada", "Salida", "Tiempo medio"], r.byModel.map((g) =>
+      `<tr><th scope="row">${esc(g.label)}</th><td>${esc(g.model)}</td><td>${num(g.calls)}</td><td>${g.fail ? `<span class="error">${num(g.fail)}</span>` : "0"}</td><td>${num(g.input)}</td><td>${num(g.output)}</td><td>${secs(g.avgMs)}</td></tr>`))}
+    <h3>Por función</h3>
+    ${table(["Función", "Llamadas", "Tokens", "Tiempo medio"], r.byRoute.map((g) =>
+      `<tr><th scope="row">${esc(USE_FN[g.key] || g.key)}</th><td>${num(g.calls)}</td><td>${num(g.input + g.output)}</td><td>${secs(g.avgMs)}</td></tr>`))}
+    <h3>Últimas llamadas</h3>
+    ${table(["Cuándo", "Función", "Proveedor · modelo", "Tokens", "Tiempo", "Resultado"], r.recent.map((x) =>
+      `<tr><td>${esc(new Date(x.t).toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</td><td>${esc(USE_FN[x.route] || x.route || "—")}</td>
+        <td>${esc(x.label)}${x.model ? ` · ${esc(x.model)}` : ""}</td><td>${num((x.input || 0) + (x.output || 0))}</td><td>${secs(x.ms || 0)}</td>
+        <td>${x.ok ? `<span class="good">Bien</span>` : `<span class="error">Falló</span><br><small class="muted">${esc((x.error || "").slice(0, 90))}</small>`}</td></tr>`))}`
+    : `<p class="muted" style="margin-top:12px">Aún no hay llamadas en este periodo.</p>`}
+    <div class="row" style="margin-top:16px"><button class="secondary" id="use-clear">Borrar el registro</button></div>`;
+  box.querySelectorAll("[data-days]").forEach((b) => (b.onclick = () => { useDays = +b.dataset.days; usageCard(box); }));
+  $("#use-clear", box).onclick = async () => {
+    if (!confirm("¿Borrar todo el registro de consumo de IA? No afecta a tu progreso.")) return;
+    await post("/api/usage", { clear: true }); usageCard(box);
+  };
+}
 function settings(el) {
   el.innerHTML = `
     <section class="card">
@@ -800,6 +878,7 @@ function settings(el) {
       <p class="status" id="cl-st" role="status"></p>`
       : `<p class="muted">Disponible en la app de escritorio.</p>`}
     </section>`;
+  settingsTabs(el);
   $("#p-out").onclick = logout;
   $("#reset").onclick = async () => {
     if (!confirm(`¿Reiniciar el plan de ${ME.name}? Empezarás hoy desde el test de nivel. Tu progreso actual queda en «Volver a una copia automática» como «antes de reemplazar».`)) return;
