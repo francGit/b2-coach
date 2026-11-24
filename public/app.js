@@ -226,13 +226,13 @@ function toast(msg) {
   document.body.append(t); setTimeout(() => t.remove(), 9000);
 }
 
-async function speak(text, rate = S.rate, voices) {
+async function speak(text, rate = S.rate, pair) {
   stopAudio();
   await cfgReady;
   if (CFG.tts) {
     try {
       const slow = setTimeout(() => toast("Preparando el audio… (la primera vez de un texto largo tarda un poco)"), 1500);
-      const url = await audioUrl(text, voices).finally(() => clearTimeout(slow));
+      const url = await audioUrl(text, pair).finally(() => clearTimeout(slow));
       player = new Audio(url);
       player.playbackRate = rate; // conserva el tono
       await new Promise((resolve) => { player.onended = player.onpause = player.onerror = resolve; player.play().catch(resolve); });

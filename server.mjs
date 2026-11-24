@@ -9,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { fork } from "node:child_process";
 import { appendFile } from "node:fs/promises";
 import { createUsage } from "./core/usage.mjs";
 import { accounts, anyAccount, accountRoute, accountStatus } from "./core/accounts.mjs";
@@ -148,16 +149,30 @@ export { VOICES, ALL_VOICES };
 const TTS_DIR = path.join(process.env.B2_DATA || here, "tts-cache");
 mkdirSync(TTS_DIR, { recursive: true });
 const ttsFile = (key) => path.join(TTS_DIR, createHash("sha1").update(key).digest("hex") + ".wav");
-let kokoro; // se carga la primera vez (descarga ~90 MB una sola vez)
-async function getKokoro() {
-  if (!kokoro) kokoro = (async () => {
-    const { env } = await import("@huggingface/transformers");
-    env.cacheDir = path.join(process.env.B2_DATA || here, "models");
-    const { KokoroTTS } = await importQuiet("kokoro-js");
-    return KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX", { dtype: "q8", device: "cpu" });
-  })().catch((e) => { kokoro = null; throw e; });
+// el modelo corre en un proceso aparte (core/kokoro-worker.mjs) para no congelar la app; se carga la primera vez
+// (descarga ~90 MB una sola vez). Si el proceso se cae, se vuelve a crear en la siguiente petición
+let kokoro, jobId = 0;
+const pending = new Map();
+function kokoroWorker() {
+  if (kokoro) return kokoro;
+  // en Electron, process.execPath es la propia app: ELECTRON_RUN_AS_NODE la arranca como Node, sin ventana ni icono
+  kokoro = fork(path.join(here, "core", "kokoro-worker.mjs"), [], {
+    serialization: "advanced", // los Float32Array del audio pasan tal cual
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", KOKORO_CACHE: path.join(process.env.B2_DATA || here, "models") },
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+  kokoro.on("message", ({ id, pcm, rate, error }) => {
+    const p = pending.get(id); pending.delete(id);
+    error ? p?.reject(new Error(error)) : p?.resolve({ pcm, rate });
+  });
+  const me = kokoro;
+  const down = (e) => { if (kokoro === me) kokoro = null; for (const p of pending.values()) p.reject(e instanceof Error ? e : new Error("La voz natural se detuvo.")); pending.clear(); };
+  kokoro.on("error", down); kokoro.on("exit", down);
   return kokoro;
 }
+// al salir se cierra también el proceso de la voz
+export const stopTTS = () => { kokoro?.kill(); kokoro = null; return Promise.resolve(); };
+const synth = (parts) => new Promise((resolve, reject) => { const id = ++jobId; pending.set(id, { resolve, reject }); kokoroWorker().send({ id, parts }); });
 let queue = Promise.resolve(); // una síntesis cada vez: el modelo no es reentrante
 async function tts(body) {
   const text = String(body.text || "").slice(0, 4000).trim();
@@ -165,15 +180,7 @@ async function tts(body) {
   const { voice, other, parts } = ttsParts(text, body.voice, body.voice2);
   const cached = ttsFile(`kokoro|${voice}|${other}|${text}`);
   if (existsSync(cached)) return readFile(cached);
-  const job = queue.then(async () => {
-    const model = await getKokoro();
-    const pcm = [];
-    for (const p of parts) {
-      const a = await model.generate(p.text, { voice: p.voice });
-      pcm.push(a.audio, new Float32Array(Math.round(a.sampling_rate * 0.35))); // pausa entre turnos
-    }
-    return wav24k(pcm);
-  });
+  const job = queue.then(async () => { const { pcm, rate } = await synth(parts); return wav24k(pcm, rate); });
   queue = job.catch(() => {});
   const wav = await job;
   await writeFile(cached, wav);
@@ -389,7 +396,7 @@ export const ready = new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`B2 Coach → http://localhost:${PORT} (IA: ${useRelay() ? providers().map(([n]) => n).join(" → ") : MODEL})`);
-    getKokoro().catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz
+    synth([]).catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz (en su hilo)
     getWhisper().catch((e) => console.warn("Dictado local no disponible:", e.message));
     resolve(PORT);
   });

@@ -62,7 +62,7 @@ app.whenReady().then(async () => {
   app.on("before-quit", (e) => {
     if (flushed) return;
     e.preventDefault(); flushed = true;
-    server.flushCloud().finally(() => app.quit());
+    Promise.allSettled([server.flushCloud(), server.stopTTS()]).finally(() => app.quit());
   });
   // abierta al iniciar sesión solo para el recordatorio: sin ventana
   if (!app.getLoginItemSettings().wasOpenedAsHidden) open();
