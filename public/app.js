@@ -196,7 +196,26 @@ if (window.B2_MOBILE) {
     if (p === last) return; last = p;
     box ??= Object.assign(document.body.appendChild(document.createElement("div")), { className: "toast", role: "status" });
     box.textContent = `Descargando la voz natural (solo la primera vez): ${p} %`;
-    if (p >= 100) { setTimeout(() => box?.remove(), 2000); box = null; }
+    if (p >= 100) { const done = box; box = null; last = -1; setTimeout(() => done.remove(), 2000); }
+  };
+}
+// botón de escucha con un número de veces (test y simulacro): dice cuándo se prepara el audio, cuándo empieza a sonar y cuándo termina
+const PLAYS = 3;
+function limitedPlay(b, play) {
+  let plays = 0;
+  const st = Object.assign(document.createElement("p"), { className: "status muted" });
+  st.setAttribute("role", "status");
+  b.after(st);
+  const label = () => (b.textContent = plays < PLAYS ? `▶ Escuchar (quedan ${PLAYS - plays})` : "Ya no quedan escuchas");
+  label();
+  b.onclick = async () => {
+    b.disabled = true; plays++;
+    b.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el audio…`;
+    st.className = "status muted"; st.textContent = "Preparando el audio, espera unos segundos…";
+    await play((s) => { if (s === "playing") { b.textContent = "Sonando…"; st.className = "status good"; st.textContent = "▶ Empezó el audio: escucha."; } });
+    label(); b.disabled = plays >= PLAYS;
+    st.className = "status muted";
+    st.textContent = plays < PLAYS ? `Terminó el audio. Puedes escucharlo otra vez (quedan ${PLAYS - plays}) o responder.` : "Terminó el audio. Ya puedes responder.";
   };
 }
 // pide (una sola vez) el audio de un texto; sirve también para precargar
@@ -226,15 +245,17 @@ function toast(msg) {
   document.body.append(t); setTimeout(() => t.remove(), 9000);
 }
 
-async function speak(text, rate = S.rate, pair) {
+// onState("playing") cuando el audio empieza a sonar de verdad (quien lo pasa muestra su propio aviso)
+async function speak(text, rate = S.rate, pair, onState) {
   stopAudio();
   await cfgReady;
   if (CFG.tts) {
     try {
-      const slow = setTimeout(() => toast("Preparando el audio… (la primera vez de un texto largo tarda un poco)"), 1500);
+      const slow = onState ? 0 : setTimeout(() => toast("Preparando el audio… (la primera vez de un texto largo tarda un poco)"), 1500);
       const url = await audioUrl(text, pair).finally(() => clearTimeout(slow));
       player = new Audio(url);
       player.playbackRate = rate; // conserva el tono
+      player.onplaying = () => onState?.("playing");
       await new Promise((resolve) => { player.onended = player.onpause = player.onerror = resolve; player.play().catch(resolve); });
       return;
     } catch (e) {
@@ -243,7 +264,7 @@ async function speak(text, rate = S.rate, pair) {
         speak.warned = true;
         toast(window.B2_MOBILE ? "La voz natural falló; uso la de Android." : "La voz natural falló; uso la voz del Mac.");
       }
-      if (window.B2_MOBILE) return window.B2_MOBILE.speak(text, rate);
+      if (window.B2_MOBILE) { onState?.("playing"); return window.B2_MOBILE.speak(text, rate); }
     }
   }
   return new Promise((resolve) => {
@@ -251,6 +272,7 @@ async function speak(text, rate = S.rate, pair) {
     u.lang = "en-US"; u.rate = rate;
     const v = voices().find((v) => v.name === S.voice) || bestSystemVoice();
     if (v) { u.voice = v; u.lang = v.lang; }
+    u.onstart = () => onState?.("playing");
     u.onend = u.onerror = resolve;
     speechSynthesis.speak(u);
   });
@@ -1443,7 +1465,7 @@ function test(el) {
       const welcome = !S.placement;
       el.innerHTML = `<section class="card"><h2>${welcome ? `Hola, ${esc(ME.name)}: primero, tu nivel` : "Test de nivel · habla y escucha"}</h2>
         ${welcome ? `<p>Antes de empezar el plan, 10 minutos para saber desde dónde partes. Así empiezas en la semana que te corresponde y no pierdes tiempo con lo que ya sabes.</p>` : ""}
-        <p>Dos partes, unos 10 minutos: <strong>escucha</strong> (${L} audios, cada uno se puede oír 2 veces) y <strong>habla</strong> (${PLACEMENT_SPEAK.length} preguntas; intenta hablar 30–60 segundos en cada una).</p>
+        <p>Dos partes, unos 10 minutos: <strong>escucha</strong> (${L} audios, cada uno se puede oír ${PLAYS} veces) y <strong>habla</strong> (${PLACEMENT_SPEAK.length} preguntas; intenta hablar 30–60 segundos en cada una).</p>
         <p class="muted">Necesitas altavoces y micrófono. Si no puedes hablar ahora, también puedes escribir.</p>
         <div class="row"><button class="primary" id="go">Empezar el test</button>${welcome ? `<button class="secondary" id="skip">Ahora no, ir al plan</button>` : ""}</div></section>
         ${welcome ? "" : `<section class="card"><h2>Simulacro B2</h2>
@@ -1458,17 +1480,14 @@ function test(el) {
       $("#torw")?.addEventListener("click", () => go("rwtest"));
     } else if (step <= L) {
       const it = PLACEMENT_LISTEN[step - 1];
-      let plays = 0;
       el.innerHTML = `<section class="card"><h2>Escucha ${step} de ${L}</h2>
-        <button class="primary" id="play">▶ Escuchar (quedan 2)</button>
+        <button class="primary" id="play"></button>
         <fieldset class="card" style="margin-top:12px"><legend lang="en">${esc(it.q)}</legend>
         ${it.options.map((o, j) => `<button class="secondary opt" data-o="${j}" lang="en">${esc(o)}</button>`).join("")}
         <button class="secondary opt" data-o="-1">No lo entendí</button></fieldset></section>`;
-      $("#play").onclick = async () => {
-        const b = $("#play"); b.disabled = true; plays++;
-        await speak(it.text, it.rate);
-        b.textContent = `▶ Escuchar (quedan ${2 - plays})`; b.disabled = plays >= 2;
-      };
+      limitedPlay($("#play"), (onState) => speak(it.text, it.rate, undefined, onState));
+      prefetch(undefined, it.text); // el audio se prepara mientras lees la pregunta
+      if (step < L) prefetch(undefined, PLACEMENT_LISTEN[step].text);
       el.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
         stopAudio();
         listenRes.push({ level: it.level, ok: +b.dataset.o === it.answer });
@@ -1718,7 +1737,7 @@ function exam(el) {
       el.innerHTML = `<section class="card"><h2>Simulacro B2</h2>
         <p>Unos 25 minutos, como el día del examen. Hazlo sin interrupciones, con auriculares y sin mirar el diccionario.</p>
         <ol class="clean exam-parts">
-          <li><strong>Escucha · 2 partes.</strong> Una conversación y un monólogo a velocidad real. Cada audio se puede oír <strong>2 veces</strong>; las preguntas se ven mientras escuchas. No hay transcripción hasta el final.</li>
+          <li><strong>Escucha · 2 partes.</strong> Una conversación y un monólogo a velocidad real. Cada audio se puede oír <strong>${PLAYS} veces</strong>; las preguntas se ven mientras escuchas. No hay transcripción hasta el final.</li>
           <li><strong>Habla · 4 tareas.</strong> Entrevista, turno largo, debate y opinión. Cada una tiene un tiempo sugerido: llénalo, porque una respuesta corta no llega a B2.</li>
         </ol>
         <p class="muted">Resultado: escucha y habla sobre 100 cada una, y un total. Para B2 hacen falta 60 de total y al menos 50 en cada parte.</p>
@@ -1737,18 +1756,13 @@ function exam(el) {
       };
     } else if (step <= nL) {
       const i = step - 1, part = X.listening[i], ans = picks[i];
-      let plays = 0;
       el.innerHTML = `<section class="card"><h2>Escucha · parte ${step} de ${nL}</h2>
-        <p class="muted">${i === 0 ? "Una conversación entre dos personas." : "Una persona hablando."} Lee las preguntas, luego pulsa escuchar. Puedes oírlo 2 veces.</p>
-        <button class="primary" id="play">▶ Escuchar (quedan 2)</button>
+        <p class="muted">${i === 0 ? "Una conversación entre dos personas." : "Una persona hablando."} Lee las preguntas, luego pulsa escuchar. Puedes oírlo ${PLAYS} veces.</p>
+        <button class="primary" id="play"></button>
         ${part.questions.map((q, k) => `<fieldset class="card"><legend lang="en">${k + 1}. ${esc(q.question)}</legend>
           ${q.options.map((o, j) => `<button class="secondary opt" data-q="${k}" data-o="${j}" aria-pressed="${ans[k] === j}" lang="en">${esc(o)}</button>`).join("")}</fieldset>`).join("")}
         <div class="row"><button class="primary" id="next">${step < nL ? "Siguiente parte" : "Pasar a hablar"}</button></div></section>`;
-      $("#play").onclick = async () => {
-        const b = $("#play"); b.disabled = true; plays++;
-        await speak(part.passage, 1, pair);
-        b.textContent = `▶ Escuchar (quedan ${2 - plays})`; b.disabled = plays >= 2;
-      };
+      limitedPlay($("#play"), (onState) => speak(part.passage, 1, pair, onState));
       el.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
         ans[b.dataset.q] = +b.dataset.o;
         el.querySelectorAll(`.opt[data-q="${b.dataset.q}"]`).forEach((x) => x.setAttribute("aria-pressed", x === b));

@@ -57,7 +57,7 @@ export const WEEKS = [
     shadow: ["On the one hand, it creates jobs; on the other, it pushes up rents.", "That's a fair point, but it doesn't take into account the long term.", "All things considered, I'd go for the second option."] },
 ];
 
-// Test de nivel. Escucha: frases propias de dificultad creciente; se oyen como máximo 2 veces.
+// Test de nivel. Escucha: frases propias de dificultad creciente; se oyen como máximo 3 veces.
 export const PLACEMENT_LISTEN = [
   { level: "A2", rate: 0.9, text: "Hi, it's Tom. I'm sorry, I can't come to dinner tonight. I have to work late. Can we meet on Saturday instead?",
     q: "Why is Tom calling?", options: ["To cancel dinner and suggest another day", "To invite someone to his office", "To say he will arrive early"], answer: 0 },
