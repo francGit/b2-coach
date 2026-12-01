@@ -5,28 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>B2 Coach</title>
 <link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="design-tokens.css">
 <style>
   /* look "English Speaking Analysis" (DIGIMARIX): Bai Jamjuree + naranja, rosa, violeta y amarillo */
   :root { --orange:#FF592A; --orange-soft:#FFB7A4; --pink:#FFA6C3; --pink-soft:#FBE5ED; --violet:#382479; --violet-soft:#BAA8F5; --yellow:#FFD585;
-    --bg:#FAF8FC; --card:#fff; --text:#1a1233; --muted:#5d5873; --line:#ebe6f3; --accent:#382479; --accent-2:#382479; --accent-text:#fff;
-    --cta:#FF592A; --cta-text:#1a1233; --chip:#efe9fd; --ok:#15803d; --bad:#c2261c; --soft:#f3effb; --radius:20px;
-    --shadow:0 1px 2px rgb(56 36 121 / .06), 0 10px 30px -18px rgb(56 36 121 / .35);
+    --strong:#382479; --on-strong:#FFFFFF; --on-strong-muted:#C9BFEF; /* B2 Coach mantiene su violeta como color fuerte */
+    --bg:var(--surface-0); --card:var(--surface-1); --text:var(--ink); --muted:var(--ink-muted); --accent:var(--strong); --accent-2:var(--strong); --accent-text:var(--on-strong);
+    --cta:var(--app-action); --cta-text:var(--on-action); --chip:var(--chip); --soft:var(--chip); --radius:28px;
+    --shadow:none;
     --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; color-scheme:light; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#110b22; --card:#1c1434; --text:#f1edff; --muted:#b8b0d3; --line:#2f2550; --accent:#BAA8F5; --accent-2:#BAA8F5; --accent-text:#1a1040;
-    --cta:#FF6B40; --chip:#2a2050; --ok:#6fd19a; --bad:#ff9b92; --soft:#241a45; --shadow:0 1px 2px rgb(0 0 0 / .4), 0 10px 30px -18px rgb(0 0 0 / .7);
-    --s1:#3987e5; --s2:#d95926; --s3:#199e70; color-scheme:dark; } }
+  @media (prefers-color-scheme: dark) { :root { --strong:#BAA8F5; --on-strong:#1a1040; --on-strong-muted:#3d3356; --s1:#3987e5; --s2:#d95926; --s3:#199e70; color-scheme:dark; } }
   * { box-sizing: border-box; }
-  body { margin:0; font:16px/1.55 "Bai Jamjuree", system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; }
-  .shell { display:grid; grid-template-columns:248px minmax(0,1fr); min-height:100vh; }
-  aside.side { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; gap:20px; padding:24px 16px; background:var(--card); border-right:1px solid var(--line); }
+  body { margin:0; font:16px/1.5 var(--font-sans); background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; }
+  .shell { display:grid; grid-template-columns:96px minmax(0,1fr); min-height:100vh; }
+  aside.side { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; align-items:center; gap:20px; padding:24px 10px; background:var(--bg); }
+  aside.side nav { align-items:center; gap:8px; } aside.side nav button { flex-direction:column; gap:4px; width:72px; padding:10px 0; border-radius:20px; font-size:12px; text-align:center; justify-content:center; }
+  aside.side .brand h1 { display:none; } aside.side .brand .logo { width:52px; height:52px; border-radius:50%; font-size:17px; font-weight:800; background:var(--app-action); color:var(--violet); box-shadow:inset 0 0 0 3px var(--strong); }
+  .side-stats .who b, .side-stats .stat { display:none; } .side-stats .who { flex-direction:column; gap:4px; padding:0; } .side-stats .who button.link { font-size:12px; text-align:center; }
   .brand { display:flex; align-items:center; gap:10px; padding:0 8px; }
   .brand .logo { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; color:#fff; background:var(--orange); color:#1a1233; font-weight:700; font-size:14px; }
   .brand h1 { font-size:18px; margin:0; letter-spacing:-.01em; } .brand small { display:block; color:var(--muted); font-size:12px; font-weight:500; }
   nav { display:flex; flex-direction:column; gap:4px; }
   nav button { display:flex; align-items:center; gap:12px; background:none; border:0; padding:10px 12px; border-radius:10px; color:var(--muted); font:inherit; font-weight:500; cursor:pointer; min-height:44px; text-align:left; transition:background .2s, color .2s; }
   nav button:hover { background:var(--soft); color:var(--text); }
-  nav button[aria-current="page"] { background:var(--violet); color:#fff; font-weight:600; }
-  @media (prefers-color-scheme: dark) { nav button[aria-current="page"] { background:var(--violet-soft); color:#1a1040; } }
+  nav button[aria-current="page"] { background:var(--strong); color:var(--on-strong); font-weight:600; }
   .ico { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
   .side-stats { margin-top:auto; display:grid; gap:8px; }
   .stat { display:flex; align-items:center; gap:10px; padding:12px 14px; border-radius:14px; background:var(--pink-soft); color:#1a1233; }
@@ -34,11 +36,11 @@
   main { max-width:980px; width:100%; margin:0 auto; padding:28px 24px; }
   @media (max-width: 900px) {
     .shell { grid-template-columns:1fr; }
-    aside.side { position:sticky; z-index:2; height:auto; flex-direction:row; align-items:center; gap:8px; padding:8px 12px; border-right:0; border-bottom:1px solid var(--line); }
-    .brand small, .side-stats { display:none; } .brand h1 { display:none; }
-    .shell > * { min-width:0; } nav { flex-direction:row; overflow-x:auto; scrollbar-width:none; min-width:0; flex:1; } nav button { flex:none; padding:8px 10px; gap:8px; }
+    aside.side { position:fixed; inset:auto 0 0 0; z-index:5; height:auto; flex-direction:row; gap:0; padding:6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); background:var(--card); border-top:1px solid var(--line); }
+    .brand, .side-stats { display:none; } main { padding-bottom:96px; }
+    .shell > * { min-width:0; } aside.side nav { flex-direction:row; flex:1; display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:4px; } aside.side nav button { width:auto; padding:8px 0; }
   }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:24px; margin-bottom:20px; box-shadow:var(--shadow); }
+  .card { background:var(--card); border:0; border-radius:var(--radius); padding:28px; margin-bottom:20px; box-shadow:var(--shadow); }
   .card .card { box-shadow:none; padding:16px; }
   h2 { font-size:22px; font-weight:700; margin:0 0 8px; letter-spacing:-.01em; } h3 { font-size:16px; margin:20px 0 8px; }
   .muted { color:var(--muted); }
@@ -151,6 +153,38 @@
   .rec-dot { display:inline-block; width:.7em; height:.7em; border-radius:50%; background:var(--bad); margin-right:.45em; animation:pulse 1.2s ease-in-out infinite; }
   .mic .spinner { margin:0; }
   .mic[aria-busy="true"] { background:var(--muted); opacity:1; cursor:progress; }
+  /* ---------- Hoy (sistema Coach) ---------- */
+  main.wide { max-width:1240px; }
+  .hoy { display:flex; flex-direction:column; gap:20px; }
+  .hoy-strip { display:flex; align-items:center; gap:14px; flex-wrap:wrap; background:var(--strong); color:var(--on-strong); border-radius:999px; padding:8px 8px 8px 24px; }
+  .hoy-strip .dim { color:var(--on-strong-muted); font-size:14px; } .hoy-strip .end { margin-left:auto; }
+  .hoy-pill { display:inline-flex; align-items:center; font-weight:800; background:var(--app-action); color:var(--on-action); border-radius:999px; padding:10px 18px; text-decoration:none; border:0; font:inherit; font-weight:800; cursor:pointer; min-height:44px; }
+  .hoy-grid { display:grid; grid-template-columns:300px minmax(0,1fr); gap:20px; align-items:start; }
+  .hoy-side { background:var(--surface-1); border-radius:32px; padding:24px; display:flex; flex-direction:column; gap:4px; position:sticky; top:20px; }
+  .hoy-side-h { display:flex; justify-content:space-between; align-items:baseline; padding:0 8px 12px; } .hoy-side-h strong { font-size:18px; }
+  .hoy-steps { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
+  .hoy-steps li { display:flex; align-items:center; gap:14px; padding:8px 12px; border-radius:20px; }
+  .hoy-steps .n { width:32px; height:32px; flex:none; border-radius:50%; border:1.5px solid var(--line); display:grid; place-items:center; font-size:14px; font-weight:700; }
+  .hoy-steps .b { flex:1; display:flex; flex-direction:column; } .hoy-steps .b span, .hoy-steps .m { font-size:13px; color:var(--ink-muted); }
+  .hoy-steps li.now { background:var(--strong); color:var(--on-strong); } .hoy-steps li.now .n { background:var(--app-action); color:var(--on-action); border:0; }
+  .hoy-steps li.now .b span, .hoy-steps li.now .m { color:var(--on-strong-muted); }
+  .hoy-steps li.done .n { border-color:var(--ok); color:var(--ok); } .hoy-steps li.done strong { text-decoration:line-through; }
+  .hoy-steps button { font:inherit; background:none; border:0; color:inherit; text-align:left; padding:0; cursor:pointer; display:flex; align-items:center; gap:14px; width:100%; min-height:40px; }
+  .hoy-ready { margin-top:12px; padding:14px 8px 0; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:10px; }
+  .hoy-ready ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; font-size:13px; }
+  .hoy-ready li { display:grid; grid-template-columns:120px 1fr 28px; gap:10px; align-items:center; } .hoy-ready li b { text-align:right; font-weight:500; }
+  .hoy-bar { height:6px; border-radius:999px; background:var(--line); display:flex; } .hoy-bar i { border-radius:999px; background:var(--ink); }
+  .hoy-tag { font-size:11px; font-weight:700; background:var(--app-action); color:var(--on-action); border-radius:999px; padding:1px 6px; }
+  .hoy-main { min-width:0; } .hoy-main > .card:first-child { background:var(--surface-2); }
+  @media (max-width: 900px) { .hoy-grid { grid-template-columns:1fr; } .hoy-side { position:static; order:2; } .hoy-strip { border-radius:24px; } }
+  .hub { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:12px; }
+  .hub button { text-align:left; font:inherit; color:inherit; background:var(--surface-1); border:1.5px solid transparent; border-radius:24px; padding:20px; cursor:pointer; display:flex; flex-direction:column; gap:6px; min-height:120px; }
+  .hub button:hover { border-color:var(--ink); } .hub strong { font-size:18px; } .hub span { color:var(--ink-muted); font-size:14px; }
+  .hoy-level { background:var(--strong); color:var(--on-strong); border-radius:32px; padding:24px; display:flex; flex-direction:column; gap:12px; margin-bottom:16px; }
+  .hoy-level .dim { color:var(--on-strong-muted); font-size:13px; } .hoy-level .lv { font-size:56px; font-weight:800; line-height:.9; letter-spacing:-.04em; }
+  .hoy-level .hoy-bar { height:10px; background:color-mix(in srgb, var(--on-strong) 20%, transparent); } .hoy-level .hoy-bar i { background:var(--app-action); }
+  .hoy-level .primary { background:var(--app-action); color:var(--on-action); align-self:flex-start; }
+  .hoy-sit { background:var(--surface-2); border-radius:32px; padding:24px 28px; margin-bottom:20px; } .hoy-sit h2 { margin:4px 0 6px; }
   @keyframes spin { to { transform:rotate(360deg); } }
   @keyframes pulse { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { .spinner, .rec-dot { animation:none; } }
@@ -162,14 +196,9 @@
 <aside class="side">
   <div class="brand"><div class="logo" aria-hidden="true">B2</div><h1>B2 Coach<small>Inglés americano · 12 semanas</small></h1></div>
   <nav aria-label="Secciones">
-    <button data-view="plan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Plan</button>
-    <button data-view="talk"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>Hablar</button>
-    <button data-view="listen"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></svg>Escuchar</button>
-    <button data-view="shadow"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/></svg>Pronunciar</button>
-    <button data-view="review"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7l10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Repaso</button>
-    <button data-view="read" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>Leer y escribir</button>
-    <button data-view="test"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>Test y simulacro</button>
-    <button data-view="free"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></svg>Tiempo libre</button>
+    <button data-view="today"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Hoy</button>
+    <button data-view="practice"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/></svg>Practicar</button>
+    <button data-view="examen"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>Examen</button>
     <button data-view="settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Ajustes</button>
   </nav>
   <div class="side-stats" id="side-stats" aria-live="polite"></div>

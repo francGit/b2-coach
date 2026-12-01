@@ -1,7 +1,7 @@
 // 12 semanas de B1 a B2 en speaking y listening. Cada semana: tema, gramática, 2 role-plays, tema de escucha y frases para shadowing.
 export const DAILY = [
-  { id: "shadow", label: "Shadowing", min: 10 },
   { id: "listen", label: "Escucha", min: 15 },
+  { id: "shadow", label: "Shadowing", min: 10 },
   { id: "talk", label: "Conversación", min: 15 },
   { id: "review", label: "Repaso", min: 5 },
 ];

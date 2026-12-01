@@ -224,6 +224,7 @@ if (Capacitor.isNativePlatform()) {
     "/api/pronounce": (b) => (needKey(), AI.pronounce(b)),
     "/api/tts": tts,
     "/api/ipa": ipa,
+    "/api/devcoach": () => ({ link: null }), // en Android aún no llega el plan de Dev Coach
     "/api/chat": AI.chat, "/api/feedback": AI.feedback, "/api/listening": AI.listening, "/api/placement": AI.placement,
     "/api/reading": AI.reading, "/api/writing": AI.writing, "/api/exam": AI.exam, "/api/exam/grade": AI.examGrade,
   };

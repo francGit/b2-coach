@@ -110,9 +110,10 @@ const off = () => S.weekOffset || 0; // semanas saltadas por el test de nivel
 const currentWeek = () => Math.min(11, Math.floor(dayIndex() / 7) + off());
 let selWeek = currentWeek();
 const dayKey = () => `d${dayIndex()}`;
+let onTaskDone = null; // «Hoy» repinta sus pasos cuando una práctica se completa
 function markDone(task) {
   S.days[dayKey()] = { ...(S.days[dayKey()] || {}), [task]: true };
-  save();
+  save(); onTaskDone?.();
 }
 
 // ---------- iconos (trazo, estilo Lucide) y anillo de puntuación ----------
@@ -131,14 +132,9 @@ function ring(score, label) {
 }
 // resumen fijo en la barra lateral: nivel actual y racha
 function sideStats() {
-  const nav = document.querySelector('nav button[data-view="read"]');
-  if (nav) nav.hidden = !rwVisible();
   const box = document.getElementById("side-stats"); if (!box) return;
-  const n = streak();
   box.innerHTML = `<div class="who"><span class="avatar" aria-hidden="true">${esc(ME.name[0].toUpperCase())}</span><div><b>${esc(ME.name)}</b>
-      <button class="link" id="switch">Cambiar de perfil</button></div></div>
-    <div class="stat">${ICON.target}<div><b>${esc(myLevel())}</b><span>Nivel actual</span></div></div>
-    <div class="stat">${ICON.flame}<div><b>${n} ${n === 1 ? "día" : "días"}</b><span>Racha</span></div></div>`;
+      <button class="link" id="switch">Cambiar de perfil</button></div></div>`;
   box.querySelector("#switch").onclick = logout;
 }
 
@@ -281,7 +277,7 @@ async function speak(text, rate = S.rate, pair, onState) {
 // voz → texto. En Electron el reconocimiento del navegador no funciona, así que se graba y transcribe Gemini.
 const SR = navigator.userAgent.includes("Electron") ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
 let CFG = {};
-const cfgReady = fetch("/api/config").then((r) => r.json()).then((c) => { CFG = c; if (location.hash === "#plan" || !location.hash) go("plan"); }).catch(() => {});
+const cfgReady = fetch("/api/config").then((r) => r.json()).then((c) => { CFG = c; if (location.hash === "#today" || !location.hash) go("today"); }).catch(() => {});
 
 // graba hasta listenOnce.stop() (o 2 min), convierte a WAV 16 kHz mono y lo transcribe en el servidor
 // autoStop: corta solo cuando hablas y luego callas `pause` ms; si nadie habla en 12 s, para sin transcribir
@@ -449,6 +445,24 @@ function fromStock(kind, e, week) {
   const [it] = list.splice(i, 1); save();
   return it.x;
 }
+// ---------- Dev Coach: la semana activa decide la situación de inglés del día ----------
+let DC = null; // devcoach-link.json (solo en el Mac); null = temas tech por defecto
+const dcReady = post("/api/devcoach", {}).then((d) => { DC = d?.link || null; }).catch(() => {});
+const daysTo = (d) => (d ? Math.round((Date.parse(d) - Date.parse(new Date().toLocaleDateString("sv"))) / 864e5) : null);
+const DEFAULT_SIT = [
+  { scenario: "A remote daily standup: explain what you did yesterday, what you will do today and what is blocking you", listen: "a remote dev team's daily standup", label: "Standup" },
+  { scenario: "A code review call: explain your pull request and answer a colleague's questions about it", listen: "two developers discussing a pull request", label: "Code review" },
+  { scenario: "A technical interview for a junior web developer job: talk about yourself and a project you built", listen: "a hiring manager interviewing a junior developer", label: "Entrevista técnica" },
+];
+function situation() {
+  const left = daysTo(DC?.offer?.interviewDate);
+  if (DC && left != null && left >= 0 && left <= 7)
+    return { scenario: `A technical job interview in English for "${DC.offer.title}". Ask me these questions one by one: ${DC.interview.join(" | ")}`,
+      listen: `a technical interview for a ${DC.offer.title} role about ${DC.theme}`, label: `Simulacro de entrevista · ${DC.offer.title}` };
+  if (DC) return { scenario: `A remote standup: explain your progress this week on ${DC.theme} (${DC.topics})`,
+    listen: `a remote dev team discussing ${DC.theme}`, label: `Standup sobre ${DC.theme}` };
+  return DEFAULT_SIT[dayIndex() % DEFAULT_SIT.length];
+}
 // una petición por tipo al abrir la app, solo si faltan ejercicios de la semana actual
 async function refillStock() {
   if (!navigator.onLine) return;
@@ -460,19 +474,23 @@ async function refillStock() {
   };
   try {
     const w = WEEKS[currentWeek()];
-    await add("listen", currentWeek(), { topic: w.listen, grammar: w.grammar, level: w.level });
+    await dcReady;
+    await add("listen", currentWeek(), { topic: situation().listen, grammar: w.grammar, level: w.level });
     if (S.rw) { const r = WEEKS[rwWeek()]; await add("read", rwWeek(), { topic: r.listen, grammar: r.grammar, level: rwLevel() }); }
   } catch {} // sin IA ahora: se intenta la próxima vez
 }
 setTimeout(refillStock, 20000);
 
 // ---------- vistas ----------
-const views = { plan, talk, listen, shadow, review, test, free, settings, exam, read, rwtest };
+const views = { today: hoy, practice: practiceView, examen: examenView, plan, talk, listen, shadow, review, test, free, settings, exam, read, rwtest };
+// vistas que cuelgan de una sección de la barra
+const PARENT = { plan: "practice", talk: "practice", listen: "practice", shadow: "practice", review: "practice", free: "practice", exam: "examen", read: "examen", rwtest: "examen", test: "examen" };
 function go(name) {
   document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
-  const NAV = { exam: "test", rwtest: "read" }; // vistas que cuelgan de otra sección
-  document.querySelector(`nav button[data-view="${NAV[name] || name}"]`).setAttribute("aria-current", "page");
+  document.querySelector(`nav button[data-view="${PARENT[name] || name}"]`).setAttribute("aria-current", "page");
   stopAudio(); listenOnce.cancel?.(); // no dejar el micrófono abierto al cambiar de sección
+  onTaskDone = null;
+  $("#view").classList.toggle("wide", name === "today");
   views[name]($("#view"));
   sideStats();
   $("#view").focus();
@@ -612,6 +630,62 @@ const weekFree = () => { const s0 = Math.floor(dayIndex() / 7) * 7; let m = 0; f
 const myLevel = () => S.sessions.at(-1)?.cefr || S.placement?.overall_cefr || WEEKS[currentWeek()].level;
 const rank = (l) => (/C|B2/.test(l) && !/B1/.test(l) ? 2 : /B1-B2|B1\+/.test(l) ? 1.5 : 1);
 const group = (k) => (/Podcast/.test(k) ? "podcast" : /YouTube/.test(k) ? "youtube" : "watch");
+// ---------- Hoy: la sesión del día con el paso actual ya montado ----------
+const STEP_SUB = { listen: "Audio del día y dictado", shadow: "Frases de la semana", talk: "Conversación por voz", review: "Tarjetas pendientes" };
+function hoyStrip() {
+  const n = streak(), o = DC?.offer, left = daysTo(o?.interviewDate);
+  return `<header class="hoy-strip"><span>${DC ? `Desde Dev Coach: semana de ${esc(DC.theme)}` : "Sin Dev Coach: temas de trabajo tech"}</span>
+    ${o ? `<span class="dim">${esc(o.title)}</span>` : ""}<span class="dim end">Racha ${n} ${n === 1 ? "día" : "días"}</span>
+    ${left != null && left >= 0 ? `<span class="hoy-pill">${left === 0 ? "Entrevista hoy" : `Entrevista en ${left} ${left === 1 ? "día" : "días"}`}</span>` : ""}</header>`;
+}
+function hoySide(cur) {
+  const done = S.days[dayKey()] || {}, tasks = daily(), min = tasks.reduce((a, t) => a + t.min, 0), doneMin = tasks.filter((t) => done[t.id]).reduce((a, t) => a + t.min, 0);
+  const lvl = myLevel(), pct = Math.round(((rank(lvl) - 1) / 1) * 100);
+  // sin test ni evaluaciones no se da ningún nivel por hecho
+  const level = !S.placement && !S.sessions.length
+    ? `<div class="hoy-level"><span class="dim">Tu nivel</span><span class="lv">¿?</span>
+      <span class="dim">Aún no lo has medido. El test dura 10 minutos y te pone en la semana que te corresponde.</span>
+      <button class="primary" data-go-test>Hacer el test de nivel</button></div>`
+    : `<div class="hoy-level"><span class="dim">Tu nivel</span><span class="lv">${esc(lvl)}</span>
+      <span class="hoy-bar" role="img" aria-label="Camino a B2: ${pct} de 100"><i style="width:${Math.max(4, pct)}%"></i></span><span class="dim">${pct >= 100 ? "Ya estás en B2: a consolidarlo" : "Meta: B2"} · semana ${currentWeek() + 1} de 12</span>
+      <button class="link" data-go-test style="color:inherit;text-align:left">${S.placement ? `Test: ${esc(S.placement.overall_cefr)} · repetirlo` : "Hacer el test de nivel"}</button></div>`;
+  return `${level}
+    <div class="hoy-side-h"><strong>Hoy</strong><span class="muted small">${doneMin} de ${min}′</span></div>
+    <ol class="hoy-steps">${tasks.map((t, i) => `<li class="${done[t.id] ? "done" : t.id === cur ? "now" : ""}"><button data-step="${t.id}" ${t.id === cur ? 'aria-current="step"' : ""}>
+      <span class="n" aria-hidden="true">${done[t.id] ? "✓" : i + 1}</span><span class="b"><strong>${t.label}</strong><span>${STEP_SUB[t.id] || ""}</span></span><span class="m">${t.min}′</span></button></li>`).join("")}</ol>`;
+}
+async function hoy(el, pick) {
+  await dcReady;
+  const done = S.days[dayKey()] || {}, tasks = daily(), cur = pick || tasks.find((t) => !done[t.id])?.id, sit = situation();
+  selWeek = currentWeek();
+  el.innerHTML = `<div class="hoy">${hoyStrip()}<div class="hoy-grid"><section class="hoy-side" aria-label="Sesión de hoy" id="hoy-side">${hoySide(cur)}</section>
+    <div class="hoy-main"><section class="hoy-sit"><span class="muted small">Situación de hoy</span><h2>${esc(sit.label)}</h2>
+      <p class="muted">La escucha y la conversación de hoy van de esto. La gramática es la de tu semana B2: <span lang="en">${esc(WEEKS[currentWeek()].grammar)}</span>.</p></section>
+      <div id="today-step"></div></div></div></div>`;
+  const wire = () => {
+    el.querySelectorAll("[data-step]").forEach((b) => b.onclick = () => hoy(el, b.dataset.step));
+    el.querySelectorAll("[data-go-test]").forEach((b) => b.onclick = () => go("test"));
+  };
+  wire();
+  onTaskDone = () => { $("#hoy-side").innerHTML = hoySide(cur); wire(); };
+  const box = $("#today-step");
+  if (cur) views[cur](box, { auto: true });
+  else box.innerHTML = `<section class="card"><h2>Sesión de hoy completa</h2><p>Racha de ${streak()} ${streak() === 1 ? "día" : "días"}. Mañana, más inglés de la semana ${currentWeek() + 1}.</p>
+    <div class="row"><button class="secondary" id="hoy-more">Ir a Practicar</button></div></section>`;
+  $("#hoy-more")?.addEventListener("click", () => go("practice"));
+}
+const hub = (el, title, intro, items) => {
+  el.innerHTML = `<section class="card"><h2>${title}</h2><p class="muted">${intro}</p>
+    <div class="hub">${items.filter(Boolean).map(([id, t, d]) => `<button data-hub="${id}"><strong>${t}</strong><span>${d}</span></button>`).join("")}</div></section>`;
+  el.querySelectorAll("[data-hub]").forEach((b) => b.onclick = () => go(b.dataset.hub));
+};
+function practiceView(el) { hub(el, "Practicar", "Todo lo de la sesión, por separado y cuando quieras. Lo que hagas aquí también cuenta para «Hoy».", [
+  ["talk", "Conversación", "Role-play por voz con corrección"], ["listen", "Escucha", "Audio nuevo, preguntas y dictado"], ["shadow", "Shadowing", "Repite frases y mide tu pronunciación"],
+  ["review", "Repaso", "Tus tarjetas, espaciadas"], ["free", "Tiempo libre", "Series, podcasts y lecturas para tu nivel"], ["plan", "Plan y progreso", "Las 12 semanas y tu evolución"]]); }
+function examenView(el) { hub(el, "Examen", "Simulacros y tests para medir dónde estás.", [
+  ["exam", "Examen B2", "Simulacro completo con nota"], rwVisible() && ["read", "Lectura y escritura", "Tu plan aparte de lectura y escritura"],
+  ["rwtest", "Test de lectura y escritura", "15 minutos para saber si lo necesitas"], ["test", "Test de nivel", "Speaking y listening, para ajustar el plan"]]); }
+
 function freeHTML() {
   const lvl = myLevel(), r = rank(lvl), fit = (x) => Math.abs(rank(x.level) - r);
   const sorted = [...EXTRA].sort((a, b) => fit(a) - fit(b));
@@ -651,7 +725,6 @@ function plan(el) {
   const TABS = [["weeks", "Plan de 12 semanas"], ["progress", "Progreso"], ["week", `Semana ${selWeek + 1}`]];
   const panel = (id) => `role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}" tabindex="0" ${planTab === id ? "" : "hidden"}`;
   el.innerHTML = `
-    ${todayHTML()}
     <div class="tabs" role="tablist" aria-label="Plan">${TABS.map(([id, label]) =>
       `<button role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${planTab === id}" tabindex="${planTab === id ? 0 : -1}" data-tab="${id}">${esc(label)}</button>`).join("")}</div>
     <section class="card" ${panel("weeks")}>
@@ -711,7 +784,7 @@ function plan(el) {
   el.querySelectorAll("input[type=checkbox]").forEach((c) => c.onchange = () => {
     S.days[c.dataset.k] = { ...(S.days[c.dataset.k] || {}) };
     if (c.checked) S.days[c.dataset.k][c.dataset.t] = true; else delete S.days[c.dataset.k][c.dataset.t];
-    save(); $("#today").outerHTML = todayHTML(); wireToday();
+    save();
   });
 }
 
@@ -1102,13 +1175,13 @@ function wireProgress(el) {
 }
 
 function talk(el) {
-  const w = WEEKS[selWeek];
+  const w = WEEKS[selWeek], sit = situation().scenario;
   let history = [], scenario = "";
   el.innerHTML = `
     <section class="card">
       <h2>Conversación · semana ${selWeek + 1}</h2>
       <label for="scn">Escenario</label>
-      <select id="scn">${w.scenarios.map((s) => `<option>${esc(s)}</option>`).join("")}<option value="__custom">Otro (escríbelo)…</option></select>
+      <select id="scn">${[sit, ...w.scenarios].map((s) => `<option>${esc(s)}</option>`).join("")}<option value="__custom">Otro (escríbelo)…</option></select>
       <input type="text" id="custom" placeholder="Describe la situación en inglés o español" hidden>
       <div class="row" style="margin-top:8px"><button class="primary" id="begin">Empezar</button>
       <label class="row"><input type="checkbox" id="autoplay" checked> Leer en voz alta las respuestas</label></div>
@@ -1249,12 +1322,12 @@ function talk(el) {
   };
 }
 
-function listen(el) {
-  const w = WEEKS[selWeek];
+function listen(el, { auto } = {}) {
+  const w = WEEKS[selWeek], topic = selWeek === currentWeek() ? situation().listen : w.listen;
   el.innerHTML = `
     <section class="card">
       <h2>Escucha · semana ${selWeek + 1}</h2>
-      <p class="muted">Escucha sin leer, responde y luego haz el dictado. Tema: <span lang="en">${esc(w.listen)}</span>.</p>
+      <p class="muted">Escucha sin leer, responde y luego haz el dictado. Tema: <span lang="en">${esc(topic)}</span>.</p>
       <button class="primary" id="gen">Generar audio nuevo</button>
       <p class="status" id="st" role="status"></p>
     </section>
@@ -1271,7 +1344,7 @@ function listen(el) {
     <div id="ex"></div>`;
   $("#gen").onclick = async () => {
     const st = $("#st"); st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Preparando el ejercicio… (la IA tarda unos 15-40 s)`; $("#gen").disabled = true;
-    try { renderEx(await api("/api/listening", { topic: w.listen, grammar: w.grammar, level: w.level })); st.textContent = ""; showEx(); }
+    try { renderEx(await api("/api/listening", { topic, grammar: w.grammar, level: w.level })); st.textContent = ""; showEx(); }
     catch (e) {
       const x = fromStock("listen", e, selWeek);
       if (x) { renderEx(x); showEx(); st.className = "status good"; st.textContent = "Sin IA ahora mismo: usas un ejercicio que ya estaba preparado. El audio y el dictado funcionan igual."; }
@@ -1347,6 +1420,10 @@ function listen(el) {
       x.vocab.forEach((v) => addCard(v.term, v.meaning_es, "Vocabulario de escucha"));
       markDone("listen"); save(); announce("Dictado corregido");
     };
+  }
+  if (auto) { // ejercicio ya preparado si lo hay; si no, se genera
+    const i = (S.stock?.listen || []).findIndex((it) => it.week === currentWeek());
+    if (i >= 0) { const [it] = S.stock.listen.splice(i, 1); save(); renderEx(it.x); showEx(); } else $("#gen").click();
   }
 }
 
@@ -1475,7 +1552,7 @@ function test(el) {
         <p>Opcional y aparte: no cambia tu plan principal. Decide tu nivel y tu semana en el plan de lectura y escritura.${S.rw?.placement ? ` Último resultado: <strong>${esc(S.rw.placement.level)}</strong> (${esc(S.rw.placement.date)}).` : ""}</p>
         <button class="secondary" id="torw">${S.rw?.placement ? "Repetir el test" : "Hacer el test"}</button></section>`}`}`;
       $("#go").onclick = () => { step = 1; render(); };
-      $("#skip")?.addEventListener("click", () => go("plan"));
+      $("#skip")?.addEventListener("click", () => go("today"));
       $("#toexam")?.addEventListener("click", () => go("exam"));
       $("#torw")?.addEventListener("click", () => go("rwtest"));
     } else if (step <= L) {
@@ -1525,7 +1602,7 @@ function test(el) {
           <h3>A trabajar</h3><ul class="clean">${r.weaknesses_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
           <p>Empiezas hoy en la <strong>semana ${r.start_week}: ${esc(WEEKS[r.start_week - 1].theme)}</strong>.</p>
           <button class="primary" id="toplan">Ir al plan</button></section>`;
-        $("#toplan").onclick = () => go("plan");
+        $("#toplan").onclick = () => go("today");
         announce(`Nivel ${r.overall_cefr}`);
       }).catch((e) => {
         $("#st").className = "status error"; $("#st").textContent = e.message;
@@ -1814,7 +1891,7 @@ function exam(el) {
           </details>`).join("")}
           <div class="row" style="margin-top:16px"><button class="primary" id="again">Hacer otro simulacro</button><button class="secondary" id="toplan">Ir al plan</button></div></section>`;
         $("#again").onclick = () => exam(el);
-        $("#toplan").onclick = () => go("plan");
+        $("#toplan").onclick = () => go("today");
         announce(v);
       }).catch((e) => {
         $("#st").className = "status error"; $("#st").textContent = e.message;
@@ -1827,6 +1904,6 @@ function exam(el) {
   render();
 }
 
-speechSynthesis.onvoiceschanged = () => { if (location.hash === "#plan" || !location.hash) go("plan"); };
+speechSynthesis.onvoiceschanged = () => { if (location.hash === "#today" || !location.hash) go("today"); };
 // un perfil recién creado empieza por el test de nivel: así el plan arranca en la semana que le toca
-go(PROFILES.created ? "test" : views[location.hash.slice(1)] ? location.hash.slice(1) : "plan");
+go(PROFILES.created ? "test" : views[location.hash.slice(1)] ? location.hash.slice(1) : "today");

@@ -32,6 +32,7 @@ app.whenReady().then(async () => {
   let port, server;
   try {
     process.env.B2_DATA = app.getPath("userData");
+    process.env.DEVCOACH_DATA = path.join(app.getPath("appData"), "Dev Coach");
     server = await import("../server.mjs");
     port = await server.ready;
   } catch (e) {

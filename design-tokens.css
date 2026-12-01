@@ -1,0 +1,50 @@
+/* Coach design system — generado desde tokens.json (https://claude.ai/artifact/KjdgJmiMYeyENhDX9k31US) */
+:root {
+  --surface-0: #E4E3DE;
+  --surface-1: #F5F4F0;
+  --surface-2: #FFFFFF;
+  --chip: #EAE9E4;
+  --line: #D3D2CB;
+  --ink: #121212;
+  --ink-muted: #4A4945;
+  --strong: #121212;
+  --on-strong: #F2F1EC;
+  --on-strong-muted: #AAA9A2;
+  --action: #E8F03C;
+  --action-b2: #FF592A;
+  --on-action: #121212;
+  --ok: #1E7A3C;
+  --bad: #C8321E;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 36px;
+  --radius-sm: 8px;
+  --radius-md: 20px;
+  --radius-lg: 32px;
+  --radius-pill: 999px;
+  --font-sans: -apple-system, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: ui-monospace, Menlo, monospace;
+  --app-action: var(--action-b2);
+}
+@media (prefers-color-scheme: dark) { :root {
+  --surface-0: #141414;
+  --surface-1: #1F1F1D;
+  --surface-2: #262624;
+  --chip: #2A2A27;
+  --line: #3A3934;
+  --ink: #F2F1EC;
+  --ink-muted: #AAA9A2;
+  --strong: #F2F1EC;
+  --on-strong: #121212;
+  --on-strong-muted: #4A4945;
+  --action: #E8F03C;
+  --action-b2: #FF6B40;
+  --on-action: #121212;
+  --ok: #6FD19A;
+  --bad: #FF9B8A;
+  color-scheme: dark;
+} }
